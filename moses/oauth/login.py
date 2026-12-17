@@ -1,4 +1,5 @@
 import logging
+import secrets
 from urllib.parse import urlsplit
 
 from django.contrib.auth import authenticate, login
@@ -21,14 +22,38 @@ logger = logging.getLogger('moses.oauth')
 SESSION_NEXT = 'moses_oauth_next'
 SESSION_SECONDS = 3600
 BACKEND = 'moses.authentication.MFAModelBackend'
+SESSION_STATE = 'moses_oauth_state'
+STATE_PREFIX = 'oauth.'  # contract with the redirect function that forwards a provider's callback here
+
+
+class WebLoginError(Exception):
+    """Raised by WebLoginProvider.callback: the login page is shown again with the text `key`."""
+
+    def __init__(self, key='provider_failed'):
+        super().__init__(key)
+        self.key = key
+
+
+def issue_state(request):
+    """A fresh `oauth.<random>` state for a provider's start(), remembered in the session."""
+    state = request.session[SESSION_STATE] = STATE_PREFIX + secrets.token_urlsafe(24)
+    return state
+
+
+def state_matches(request, state):
+    """One try per issued state: the format and the session's value must both match."""
+    expected = request.session.pop(SESSION_STATE, '')
+    return bool(expected) and (state or '').startswith(STATE_PREFIX) and secrets.compare_digest(
+        expected.encode(), state.encode())
 
 
 class WebLoginProvider:
     """An external way to sign in on the OAuth page (MBank ID, ...); list its dotted path in
     MOSES['OAUTH_LOGIN_PROVIDERS'].
 
-    start(request) -> HttpResponse   sends the browser away (keep state in request.session)
-    callback(request) -> user | None  the user the provider vouches for, or None
+    start(request) -> HttpResponse   sends the browser away; send issue_state(request) as the `state`
+    callback(request) -> user | None  the user the provider vouches for, or None; raise WebLoginError(key)
+                                      to show a text. moses has already checked `state` (state_matches).
     """
     key = ''
 
@@ -166,7 +191,15 @@ def provider_start(request, key):
 
 
 def provider_callback(request, key):
-    user = provider_or_404(key).callback(request)
+    provider = provider_or_404(key)
+    lang = pick_language(request)
+    error = 'login_failed'
+    user = None
+    if state_matches(request, request.GET.get('state')):
+        try:
+            user = provider.callback(request)
+        except WebLoginError as e:
+            error = e.key
     if user is None or not user.is_active:
-        return secure(HttpResponseRedirect(reverse('oauth2_provider:login')))
+        return LoginView().render(request, error=text(error, lang), status=400)
     return secure(finish_login(request, user))

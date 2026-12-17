@@ -50,6 +50,8 @@ DEFAULT_TEXTS = {
         "login_failed": "Неверный номер или код.",
         "no_account": "Нет аккаунта? Зарегистрируйтесь в приложении.",
         "continue_with": "Войти через {provider}",
+        "provider_no_account": "Этот номер не зарегистрирован. Сначала зарегистрируйтесь в приложении {project}.",
+        "provider_failed": "Не удалось войти. Попробуйте ещё раз или войдите другим способом.",
     },
     "en": {
         "consent_title": 'The app "{name}" is asking for access to your {project} account',
@@ -72,6 +74,8 @@ DEFAULT_TEXTS = {
         "login_failed": "Wrong number or code.",
         "no_account": "No account? Sign up in the app.",
         "continue_with": "Sign in with {provider}",
+        "provider_no_account": "This number is not registered. Sign up in the {project} app first.",
+        "provider_failed": "Sign-in failed. Try again or use another way to sign in.",
     },
     "kg": {
         "consent_title": "«{name}» колдонмосу сиздин {project} аккаунтуңузга кирүүнү суранууда",
@@ -94,5 +98,7 @@ DEFAULT_TEXTS = {
         "login_failed": "Номер же код туура эмес.",
         "no_account": "Аккаунт жокпу? Колдонмодон катталыңыз.",
         "continue_with": "{provider} аркылуу кирүү",
+        "provider_no_account": "Бул номер катталган эмес. Адегенде {project} колдонмосунан катталыңыз.",
+        "provider_failed": "Кирүү ишке ашкан жок. Кайра аракет кылыңыз же башка жол менен кириңиз.",
     },
 }

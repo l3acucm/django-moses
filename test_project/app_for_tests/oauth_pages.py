@@ -2,7 +2,7 @@ from urllib.parse import quote
 
 import pyotp
 from moses.models import CustomUser
-from moses.oauth.login import WebLoginProvider
+from moses.oauth.login import WebLoginError, WebLoginProvider, issue_state
 from test_project.app_for_tests import utils
 from test_project.app_for_tests.oauth_base import OAuthTestCase, on, query
 
@@ -273,9 +273,12 @@ class FakeProvider(WebLoginProvider):
 
     def start(self, request):
         from django.http import HttpResponseRedirect
-        return HttpResponseRedirect('/oauth/login/fake/callback/?who=' + quote(request.GET.get('who', PHONE)))
+        return HttpResponseRedirect('/oauth/login/fake/callback/?who=%s&state=%s' % (
+            quote(request.GET.get('who', PHONE)), issue_state(request)))
 
     def callback(self, request):
+        if request.GET.get('who') == 'boom':
+            raise WebLoginError('provider_no_account')
         return CustomUser.objects.filter(phone_number=request.GET.get('who')).first()
 
 
@@ -297,8 +300,32 @@ class ExternalProviderTestCase(Page):
         self.assertIn('_auth_user_id', self.client.session)
 
     def test_the_callback_without_a_user_does_not_log_in(self):
-        self.client.get('/oauth/login/fake/callback/?who=nobody')
+        start = self.client.get('/oauth/login/fake/?who=nobody')
+        response = self.client.get(start['Location'])
+        self.assertEqual(response.status_code, 400)
         self.assertNotIn('_auth_user_id', self.client.session)
+
+    def test_state_has_the_oauth_prefix_and_is_single_use(self):
+        start = self.client.get('/oauth/login/fake/')
+        self.assertIn('state=oauth.', start['Location'])
+        self.assertEqual(self.client.get(start['Location']).status_code, 302)
+        self.assertEqual(self.client.get(start['Location']).status_code, 400)  # replay
+
+    def test_a_bad_state_is_refused_before_the_provider_runs(self):
+        start = self.client.get('/oauth/login/fake/')
+        state = start['Location'].split('state=')[1]
+        for bad in ('', f'x{state}', state.replace('oauth.', 'other.'), 'oauth.forged'):
+            self.client.get('/oauth/login/fake/')  # a fresh state in the session each time
+            response = self.client.get(f'/oauth/login/fake/callback/?who={PHONE}&state={bad}')
+            self.assertEqual(response.status_code, 400, bad)
+            self.assertNotIn('_auth_user_id', self.client.session)
+        self.assertEqual(self.client.get(f'/oauth/login/fake/callback/?who={PHONE}').status_code, 400)  # no session state
+
+    def test_the_provider_can_show_its_own_error(self):
+        start = self.client.get('/oauth/login/fake/?who=boom')
+        response = self.client.get(start['Location'])
+        self.assertEqual(response.status_code, 400)
+        self.assertContains(response, 'This number is not registered', status_code=400)
 
     def test_unknown_provider_is_404(self):
         self.assertEqual(self.client.get('/oauth/login/other/').status_code, 404)

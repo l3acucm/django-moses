@@ -1,7 +1,7 @@
 # OAuth-сервер в moses (для MCP-подключений к Cashflow)
 
 **Дата:** 2026-12-18
-**Статус:** реализовано в moses 0.20.0 по ответам владельца от 2026-12-18 (раздел 19); не вошло: MBank ID на веб-странице (раздел 5.1)
+**Статус:** реализовано в moses 0.20.0 по ответам владельца от 2026-12-18 (раздел 19); MBank ID на веб-странице: контракт в moses 0.20.0, провайдер в `django-moses-mbankid` (раздел 5.1, «Дизайн»)
 **Версия moses:** 0.19.1 -> 0.20.0 (аддитивно, по умолчанию выключено)
 **Потребитель:** `cashway_backend` (Django 5.2, DRF, Redis-кэш, moses через poetry)
 
@@ -250,6 +250,35 @@ MBank ID добавляется без правок moses: в `django-moses-mban
 `callback`: сверка `state`, `exchange_code_for_tokens`, `fetch_user_info`, поиск существующего
 пользователя по телефону с `+` без создания, привязка `MbankIdentity`), и запись в
 `MOSES["OAUTH_LOGIN_PROVIDERS"]`. Отложено до согласования redirect_uri с банком.
+
+### 5.1 Дизайн MBank ID на странице согласия (решение владельца, 2026-12-18)
+
+Новый redirect_uri у банка не нужен: страница входа отправляет пользователя в MBank с уже **зарегистрированным**
+`redirect_uri` приложения Flutter Web, а Cloudflare-функция на `app.cashflow.kg` пересылает браузер на api.
+
+**Контракт (меняется только вместе в обоих пакетах и в Cloudflare-функции):**
+
+| Что | Значение |
+|---|---|
+| redirect_uri у банка | настройка проекта, не в коде: prod `https://app.cashflow.kg/mbankid/callback`, staging `https://staging-app.cashflow.kg/mbankid/callback` (в cashflow `MOSES['OAUTH_MBANKID_REDIRECT_URI']`, читает провайдер; сам moses её не использует) |
+| `state` | всегда `oauth.<случайная строка>` (`moses.oauth.login.STATE_PREFIX`, `issue_state(request)`); префикс `oauth.` отличает вход на странице OAuth от входа Flutter Web, у которого другие state |
+| Куда Cloudflare шлёт браузер | `GET {api}/oauth/login/mbankid/callback/?token=<код>&state=oauth.<...>` (если `state` не начинается с `oauth.`, функция делает прежнее: отдаёт Flutter Web) |
+| Где хранятся state и PKCE verifier | сессия Django на домене api (cookie `SameSite=Lax` переживает возврат верхнего уровня) |
+
+**Порядок:** `GET /oauth/login/mbankid/` (провайдер `start`: `issue_state`, PKCE verifier в сессию, редирект на `/auth` банка) ->
+подтверждение в приложении MBank -> банк на `redirect_uri?token=..&state=..` -> Cloudflare -> `/oauth/login/mbankid/callback/`.
+
+**Что делает moses** (`provider_callback`, общий для всех провайдеров): `state` обязателен, начинается с `oauth.` и совпадает
+с выданным в этой сессии (сравнение постоянного времени); значение одноразовое, при несовпадении провайдер не вызывается и
+страница входа показывается снова (400). Дальше `provider.callback(request)`: вернул активного пользователя -> обычное
+продолжение потока авторизации (`finish_login`, затем `/oauth/authorize/` и согласие); `None` -> «Неверный номер или код.»;
+`WebLoginError(key)` -> текст `key` (`provider_no_account`, `provider_failed`) на странице входа.
+
+**Что делает `mbankid.web.MbankIdWebLoginProvider`** (`django-moses-mbankid` 0.2.0): обмен кода (`exchange_code_for_tokens`),
+`fetch_user_info`, поиск пользователя по телефону с `+` на `OAUTH_SITE_DOMAIN`, привязка `MbankIdentity`. **Новые аккаунты
+не создаются**: нет такого телефона (или аккаунт неактивен) -> `WebLoginError('provider_no_account')`.
+
+Живой проход с банком по-прежнему не проверен (нужны телефон с MBank и Cloudflare-функция).
 
 ## 6. Модель данных и миграции
 
