@@ -411,7 +411,100 @@ def wipe_profile(sender, user, **kwargs):
     user.profile.save()
 ```
 
+## OAuth server
+
+An OAuth 2.1 authorization server for outside clients (AI assistants over MCP and the like) on
+[django-oauth-toolkit](https://django-oauth-toolkit.readthedocs.io) (DOT). Optional and off by default. Design and
+the reasoning behind it: `docs/superpowers/specs/2026-12-18-oauth-server-design.md`.
+
+```
+poetry add "django-moses[oauth]"      # django-oauth-toolkit >=3.4.2,<4.0
+```
+
+```python
+# settings.py: moses BEFORE oauth2_provider (its authorize.html overrides DOT's)
+INSTALLED_APPS = [..., 'moses', 'oauth2_provider', ...]
+MOSES = {
+    'OAUTH_ENABLED': True,
+    'OAUTH_ISSUER': 'https://api.example.com',            # default URL_PREFIX
+    'OAUTH_PROJECT_NAME': 'Example',                      # default DOMAIN; shown on the consent screen
+    'OAUTH_SCOPES': {                                     # {scope: {language: one short sentence}}
+        'games:read': {'ru': 'Смотреть игры', 'en': 'View games', 'kg': '...'},
+    },
+    'OAUTH_ALLOWED_RESOURCES': ['https://api.example.com/mcp/'],   # the RFC 8707 `resource` values you serve
+    'OAUTH_CONSENT_PER_SCOPE': True,                      # a checkbox per scope, all ticked
+}
+from moses.oauth.conf import provider_settings
+OAUTH2_PROVIDER = provider_settings(MOSES)                # PKCE S256, hashed tokens, rotation, 5 min / 90 days
+# urls.py
+urlpatterns = [path('moses/', include(moses_urls)), path('', include('moses.oauth.urls')), ...]
+# `python manage.py migrate` (DOT's tables) and, daily, `cleartokens` and `clear_unused_oauth_clients`
+```
+
+`moses.oauth.urls` must be included at the domain root: it serves `/.well-known/oauth-authorization-server`,
+`/.well-known/oauth-protected-resource[/path]` and `/oauth/{authorize,token,revoke_token,register,login}/`.
+`moses_urls` gains `oauth/connections/` (list) and `oauth/connections/<application id>/` (DELETE: disconnect) for
+an in-app "connected apps" screen; they take the app JWT only. While `OAUTH_ENABLED` is off all of these answer 404 and
+nothing else changes.
+
+**Flow.** Open dynamic client registration (narrowed: authorization code + refresh only, public or secret clients, no
+`jwks`, at most 5 redirect URIs, `https`, `http://localhost`/`127.0.0.1`/`[::1]` or any custom scheme except
+`javascript:`, `data:`, `file:`, `vbscript:`; a 1-100 character name without control or bidi characters; per-IP limit).
+Every client is "unverified": the consent screen shows its name (escaped), the redirect address and a warning, and is
+asked every time. No `scope` in the request is `invalid_scope`; a missing or foreign `resource` is `invalid_target`.
+With `OAUTH_CONSENT_PER_SCOPE` the token holds only the scopes left ticked.
+
+**Sign-in on the page** (`/oauth/login/`, existing confirmed accounts only, nothing is created): phone + password
+(`WITH_PASSWORD`), phone + SMS/Telegram code (`WITHOUT_PASSWORD`; delivery is your `SEND_SMS_HANDLER`), TOTP for
+superusers and users with an MFA key, a per-IP failure limit (`OAUTH_LOGIN_IP_LIMIT`). The session the page creates
+lasts an hour and ends with the consent decision; a session that was already there (admin) is left alone. External
+providers (for example MBank ID) implement `moses.oauth.login.WebLoginProvider` (`key`, `label(lang)`,
+`start(request)`, `callback(request) -> user | None`) and go into `OAUTH_LOGIN_PROVIDERS` by dotted path.
+
+**Using the tokens.** `moses.authentication.JWTAuthentication` accepts both token kinds in the same header (an app JWT
+has two dots, a DOT token none). An invalid token is 401 with `WWW-Authenticate: Bearer ... resource_metadata=...`
+(RFC 9728). An app JWT has every scope; an OAuth token has only what was granted, and:
+
+```python
+from moses.oauth.permissions import RequiresScope
+from moses.oauth.scopes import require_scopes          # for code outside permissions (MCP tools)
+from moses.oauth import is_oauth_request               # request.auth is a DOT AccessToken
+
+class GameViewSet(viewsets.ModelViewSet):
+    permission_classes = [IsAuthenticated, RequiresScope]
+    required_scopes = {'list': ['games:read'], 'create': ['games:create']}   # ALL listed scopes are needed
+```
+
+**Default deny.** An OAuth token is refused (403 `oauth_scope_not_allowed`) on every view that does not have
+`RequiresScope` among its permissions, and on an action or method missing from a `required_scopes` dict;
+`required_scopes = []` means "any valid token". A scope that is not enough is 403 `oauth_insufficient_scope` with
+`WWW-Authenticate: Bearer error="insufficient_scope", scope="..."`. `JWTTokenUserAuthentication` (stateless) refuses
+OAuth tokens. Hide data from tokens with `is_oauth_request(request)` (for example other people's phone numbers).
+
+**Rate limit.** `OAUTH_RATE_LIMIT = (20, 60)` requests per (user, application) in a fixed window, shared cache
+(Redis, not `LocMemCache`), answer 429 with `Retry-After` and a translated message. App JWTs are not limited.
+
+**Revocation.** A changed password hash (set, reset, unusable, admin, even Django's automatic hasher upgrade),
+deactivation or anonymization revokes every OAuth token and unused grant of the user at once;
+`QuerySet.update(password=...)` sends no signal and doesn't. Refresh tokens rotate; reusing an old one revokes the
+whole family. `DELETE oauth/connections/<id>/` revokes one application.
+
+All `OAUTH_*` keys and their defaults are in `moses/oauth/defaults.py`; texts (ru, en, kg built in, the kg draft needs a
+native proofreader) are overridable per key with `OAUTH_TEXTS = {'ru': {'allow': '...'}}`.
+
 ## Changelog
+
+### 0.20.0
+
+**OAuth server** (optional, off by default; see "OAuth server"). No migrations in moses; with `OAUTH_ENABLED` run DOT's
+migrations. Installing without the `oauth` extra changes nothing.
+
+- New `django-moses[oauth]` extra (`django-oauth-toolkit >=3.4.2,<4.0`), `MOSES['OAUTH_*']` settings,
+  `moses.oauth.conf.provider_settings`, `moses.oauth.urls`, `RequiresScope`, `require_scopes`, `is_oauth_request`,
+  `WebLoginProvider`, the `clear_unused_oauth_clients` command.
+- `JWTAuthentication` accepts DOT access tokens (only with `OAUTH_ENABLED`); `authenticate_header` then carries
+  `resource_metadata`. `AppConfig.ready` connects the password-change and deactivation revocation receivers.
+- MBank ID is not wired into the web page yet (see the spec, section 5.1).
 
 ### 0.19.1
 

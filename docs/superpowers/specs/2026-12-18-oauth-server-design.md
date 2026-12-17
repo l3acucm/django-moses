@@ -1,7 +1,7 @@
 # OAuth-сервер в moses (для MCP-подключений к Cashflow)
 
 **Дата:** 2026-12-18
-**Статус:** ответы владельца на открытые вопросы получены 2026-12-18 (раздел 19), реализация по ним
+**Статус:** реализовано в moses 0.20.0 по ответам владельца от 2026-12-18 (раздел 19); не вошло: MBank ID на веб-странице (раздел 5.1) и системные проверки `moses.E02x/E03x`
 **Версия moses:** 0.19.1 -> 0.20.0 (аддитивно, по умолчанию выключено)
 **Потребитель:** `cashway_backend` (Django 5.2, DRF, Redis-кэш, moses через poetry)
 
@@ -153,9 +153,11 @@
 конфига проекта, склейка двух типов токенов, лимит по токену, отзыв по событиям).
 Протокол не переписываем.
 
-Пакет: `moses/oauth/` (`conf.py` хелпер настроек, `scopes.py`, `permissions.py`,
-`authentication.py`, `views.py`, `login.py`, `urls.py`, `signals.py`, `throttle.py`,
-`checks.py`, `dcr.py`, `templates/`), подключается только при `OAUTH_ENABLED=True`.
+Пакет: `moses/oauth/` (`defaults.py`, `conf.py`, `scopes.py`, `permissions.py`, `authentication.py`,
+`views.py` (согласие), `login.py`, `urls.py`, `gate.py`, `signals.py`, `revoke.py`, `dcr.py`,
+`connections.py`, `errors.py`; лимит и default-deny внутри `authentication.py`), шаблоны в
+`moses/templates/`; всё отвечает 404 при `OAUTH_ENABLED=False`. Отдельных `throttle.py`/`checks.py` нет:
+проверка настроек в `moses/conf.py`, системных проверок `moses.E02x/E03x` в v1 нет (DOT свои запускает).
 DOT ставится как опциональная зависимость: `django-moses[oauth]`. Импорты DOT ленивые,
 установка без `[oauth]` и без флага не меняется.
 
@@ -313,8 +315,7 @@ path('', include('moses.oauth.urls')),           # /oauth/* и /.well-known/* о
 
 | Путь | Что |
 |---|---|
-| `GET/POST /oauth/login/` | выбор способа входа и форма (раздел 10) |
-| `POST /oauth/login/code/request/` | отправка SMS-кода (через `otp_login`, те же лимиты) |
+| `GET/POST /oauth/login/` | форма: телефон + пароль, телефон + код (кнопка «Отправить код» это тот же POST с `send_code`), TOTP |
 | `GET /oauth/login/<provider>/` и `/oauth/login/<provider>/callback/` | внешние провайдеры (MBank ID) |
 
 ### 7.3 API для приложения (JWT приложения; OAuth-токены сюда НЕ допускаются)

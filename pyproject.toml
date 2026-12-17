@@ -1,6 +1,6 @@
 [project]
 name = "django-moses"
-version = "0.19.1"
+version = "0.20.0"
 description = "Advanced authentication with OTP and phone number verification"
 authors = [
     {name = "Vassily Vorobyov", email = "l3acucm@gmail.com"}
@@ -34,7 +34,7 @@ requires = ["poetry-core>=2.0.0,<3.0.0"]
 build-backend = "poetry.core.masonry.api"
 
 [tool.setuptools]
-packages = ["moses", "moses.migrations", "moses.views", "moses.services", "moses.common"]
+packages = ["moses", "moses.migrations", "moses.views", "moses.services", "moses.common", "moses.oauth", "moses.management", "moses.management.commands"]
 
 [tool.pytest.ini_options]
 DJANGO_SETTINGS_MODULE = "test_project.settings"
