@@ -12,3 +12,6 @@ def revoke_tokens(user, application=None):
             refresh.revoke()  # also deletes the paired access token
         get_access_token_model().objects.filter(**scope).delete()
         get_grant_model().objects.filter(**scope).delete()
+        from moses.models import OAuthConnection
+        used = OAuthConnection.objects.filter(user=user)
+        (used.filter(application_id=application.pk) if application is not None else used).delete()

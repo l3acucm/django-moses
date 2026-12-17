@@ -10,6 +10,7 @@ from rest_framework.views import APIView
 
 from moses.authentication import JWTAuthentication
 from moses.conf import settings
+from moses.models import OAuthConnection
 from moses.oauth.conf import pick_language
 from moses.oauth.revoke import revoke_tokens
 from moses.oauth.conf import describe
@@ -49,6 +50,8 @@ def connection_row(user, application, lang):
                    for s in (last.scope.split() if last else []) if s in settings.OAUTH_SCOPES],
         'connected_at': first or (last.created if last else None),
         'last_token_issued_at': tokens.aggregate(last=Max('created'))['last'],
+        'last_used_at': OAuthConnection.objects.filter(user=user, application_id=application.pk)
+                        .values_list('last_used_at', flat=True).first(),
         'expires_at': expires,
     }
 

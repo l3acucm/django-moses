@@ -499,14 +499,18 @@ native proofreader) are overridable per key with `OAUTH_TEXTS = {'ru': {'allow':
 
 ### 0.20.0
 
-**OAuth server** (optional, off by default; see "OAuth server"). No migrations in moses; with `OAUTH_ENABLED` run DOT's
-migrations. Installing without the `oauth` extra changes nothing.
+**OAuth server** (optional, off by default; see "OAuth server"). One small moses migration (`0009_oauthconnection`, a
+table that stays empty unless OAuth is on); with `OAUTH_ENABLED` also run DOT's migrations. Installing without the
+`oauth` extra changes nothing.
 
 - New `django-moses[oauth]` extra (`django-oauth-toolkit >=3.4.2,<4.0`), `MOSES['OAUTH_*']` settings,
   `moses.oauth.conf.provider_settings`, `moses.oauth.urls`, `RequiresScope`, `require_scopes`, `is_oauth_request`,
   `WebLoginProvider`, the `clear_unused_oauth_clients` command.
 - `JWTAuthentication` accepts DOT access tokens (only with `OAUTH_ENABLED`); `authenticate_header` then carries
   `resource_metadata`. `AppConfig.ready` connects the password-change and deactivation revocation receivers.
+- `GET oauth/connections/` rows carry `last_used_at`: the last request made with that connection's OAuth access token
+  (null if never), written at most once a minute per (user, application) through the cache; disconnecting forgets it.
+  The value is a datetime, rendered like every other datetime of your project (epoch seconds with `DATETIME_FORMAT='%s'`).
 - MBank ID is not wired into the web page yet (see the spec, section 5.1).
 
 ### 0.19.1

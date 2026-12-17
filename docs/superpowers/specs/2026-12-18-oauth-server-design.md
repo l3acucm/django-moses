@@ -331,6 +331,7 @@ path('', include('moses.oauth.urls')),           # /oauth/* и /.well-known/* о
   "scopes": [{"code": "games:read", "description": "Смотреть игры"}],
   "connected_at": "2026-12-18T10:00:00Z",
   "last_token_issued_at": "2026-12-18T12:05:00Z",
+  "last_used_at": "2026-12-18T12:07:00Z",
   "expires_at": "2027-03-18T12:05:00Z"
 }], "errors": {}}
 ```
@@ -339,7 +340,13 @@ path('', include('moses.oauth.urls')),           # /oauth/* и /.well-known/* о
 пара (пользователь, приложение) с живым refresh-токеном или неистёкшим access-токеном.
 `scopes` берутся из scope последнего токена; описание на языке пользователя
 (`preferred_language`). `last_token_issued_at` = последний выпуск/ротация токена
-(«последнее использование» не делаем: решение владельца 2026-12-18, вопрос 9).
+(отдельно от него `last_used_at`, см. ниже).
+
+`last_used_at` (добавлено после первого решения владельца, 2026-12-18) = время последнего запроса по access-токену этого
+подключения, `null`, если запросов не было. Хранится в `moses.OAuthConnection` (`user`, `application_id` целым числом,
+без FK на DOT, чтобы миграция moses не зависела от `django-oauth-toolkit`; уникально по паре). Пишется в
+`authenticate_oauth` после всех проверок (отказанные запросы не считаются), не чаще раза в минуту на пару: гейт через
+`cache.add(..., 60)`. Отзыв подключения удаляет строку. Формат значения обычный datetime ответа проекта.
 
 `DELETE /moses/oauth/connections/{application_id}/` -> 204. Отзывает все access- и
 refresh-токены пользователя этого приложения и неиспользованные grants. Сам `Application`

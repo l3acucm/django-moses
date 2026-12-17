@@ -6,7 +6,7 @@ from oauth2_provider.models import AccessToken, Application, Grant, RefreshToken
 from rest_framework import status
 from rest_framework_simplejwt.tokens import RefreshToken as Jwt
 
-from moses.models import CustomUser
+from moses.models import CustomUser, OAuthConnection
 from moses.oauth import is_oauth_request
 from moses.oauth.scopes import require_scopes
 from moses.services.anonymize import anonymize_user
@@ -276,7 +276,8 @@ class ConnectionsTestCase(AccessTestCase):
         self.assertEqual(row['scopes'], [{'code': 'games:read', 'description': 'View games'},
                                          {'code': 'games:signup', 'description': 'Sign up for games'}])
         self.assertEqual(set(row), {'id', 'name', 'redirect_host', 'scopes', 'connected_at',
-                                    'last_token_issued_at', 'expires_at'})
+                                    'last_token_issued_at', 'last_used_at', 'expires_at'})
+        self.assertIsNone(row['last_used_at'])  # connected, never used
         self.assertNotIn('logo_uri', row)
         self.assertGreater(row['expires_at'], row['last_token_issued_at'])
 
@@ -313,6 +314,34 @@ class ConnectionsTestCase(AccessTestCase):
         self.assertEqual((response.status_code, self.error_code(response)), (403, 'oauth_scope_not_allowed'))
         app = Application.objects.get()
         self.assertEqual(self.client.delete(f'{self.URL}{app.pk}/', **self.bearer(self.access)).status_code, 403)
+
+    def used_at(self):
+        [row] = self.client.get(self.URL, **self.jwt()).json()['data']
+        return row['last_used_at']
+
+    def test_last_used_at_is_set_by_an_oauth_request_and_throttled_to_a_minute(self):
+        from django.core.cache import cache
+        self.client.get(SCOPED, **self.bearer(self.access))
+        first = self.used_at()
+        self.assertIsNotNone(first)
+        past = timezone.now() - timedelta(hours=1)
+        OAuthConnection.objects.update(last_used_at=past)
+        self.client.get(SCOPED, **self.bearer(self.access))  # inside the minute: no write
+        self.assertEqual(OAuthConnection.objects.get().last_used_at, past)
+        cache.clear()  # the minute is over
+        self.client.get(SCOPED, **self.bearer(self.access))
+        self.assertGreater(OAuthConnection.objects.get().last_used_at, past)
+        self.assertEqual(OAuthConnection.objects.count(), 1)
+
+    def test_an_app_jwt_and_a_refused_request_do_not_count_as_use(self):
+        self.client.get(SCOPED, **self.jwt())
+        self.client.get('/test-oauth/ungated/', **self.bearer(self.access))  # 403 by default-deny
+        self.assertFalse(OAuthConnection.objects.exists())
+
+    def test_disconnect_forgets_the_last_use(self):
+        self.client.get(SCOPED, **self.bearer(self.access))
+        self.client.delete(f'{self.URL}{Application.objects.get().pk}/', **self.jwt())
+        self.assertFalse(OAuthConnection.objects.exists())
 
     def test_a_disconnected_app_can_connect_again(self):
         app = Application.objects.get()
