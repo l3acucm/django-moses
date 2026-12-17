@@ -11,7 +11,7 @@ from django.test import TestCase, override_settings
 from moses.models import CustomUser
 from moses.oauth.conf import provider_settings
 
-MOSES_ON = {**settings.MOSES, 'OAUTH_ENABLED': True}
+MOSES_ON = {**settings.MOSES, 'OAUTH_ENABLED': True, 'OAUTH_DCR_IP_LIMIT': None}
 REDIRECT = 'https://client.example/cb'
 RESOURCE = 'http://testserver/'
 

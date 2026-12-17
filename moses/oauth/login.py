@@ -55,13 +55,13 @@ def safe_next(value):
     return None
 
 
-def finish_login(request, user):
+def finish_login(request, user, next_url=None):
     user.backend = BACKEND
     login(request, user)
     request.session[SESSION_FLAG] = True
     request.session.set_expiry(SESSION_SECONDS)
     return HttpResponseRedirect(
-        request.session.pop(SESSION_NEXT, None) or reverse('oauth2_provider:authorize'))
+        next_url or request.session.pop(SESSION_NEXT, None) or reverse('oauth2_provider:authorize'))
 
 
 def live_user(phone):
@@ -115,7 +115,7 @@ class LoginView(View):
             if limit:
                 otp_login.count_hit(self.ip_key(request), limit[1])
             return self.render(request, error=text('login_failed', lang), status=400)
-        return secure(finish_login(request, user))
+        return secure(finish_login(request, user, safe_next(request.POST.get('next'))))
 
     def by_password(self, phone, request):
         if not self.methods()[0] or not request.POST.get('password'):
