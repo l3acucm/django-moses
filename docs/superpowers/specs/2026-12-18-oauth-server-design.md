@@ -109,11 +109,29 @@
 - Management-команды: `cleartokens`, `cleardcrapplications`, `clearcimdapplications`,
   `createapplication`.
 
-Что в документации не удалось подтвердить (проверяется spike-ом в шаге 1 плана на
-исходниках 3.4.2): точные имена URL-листов `authorization_server.urls`; рекламирует ли
-метаданные `introspection_endpoint` безусловно; можно ли подклассить DCR-view; формат
-аргументов `cleardcrapplications`; работает ли audience-проверка, если у токена нет
-`resource`.
+Результаты spike по исходникам DOT 3.4.2 (2026-12-18, закрывают прежние «не подтверждено»):
+
+- Метаданные и `WWW-Authenticate` строят ссылки через `reverse("oauth2_provider:<имя>")`
+  (`authorize`, `token`, `revoke-token`, `introspect`, `dcr-register`, `oauth-resource-metadata`).
+  Поэтому все маршруты moses лежат в **одном** модуле с `app_name = "oauth2_provider"` и
+  подключаются **одним** `include` в корень домена (раздел 7), а не двумя.
+- `introspection_endpoint` рекламируется только если маршрут `introspect` зарегистрирован; мы
+  его не монтируем, поле отсутствует.
+- DCR-view подклассируется (`DynamicClientRegistrationView.post`), так что лимит по IP и сужение
+  делаются в подклассе. DCR 3.4.2 сам принимает только методы `none/client_secret_basic/
+  client_secret_post` (`jwks`/`jwks_uri` не читает), но допускает `grant_types` implicit,
+  password, client_credentials, device_code: их мы отклоняем.
+- Токен без `resource` у DOT **не проверяется по аудитории** (считается неограниченным), поэтому
+  обязательность `resource` обеспечиваем сами на `/authorize/` (`OAUTH_REQUIRE_RESOURCE`) и сверяем
+  с `OAUTH_ALLOWED_RESOURCES` точным совпадением.
+- Без `scope` DOT подставляет `DEFAULT_SCOPES`; пустой набор он принял бы, поэтому `invalid_scope`
+  выдаём сами.
+- В 3.4.2 нет настройки `REDIRECT_URI_VALIDATOR`, поля `can_introspect` и команды
+  `cleardcrapplications` (они появились в `master` после 3.4.2). Схемы redirect URI DOT берёт из
+  списка `ALLOWED_REDIRECT_URI_SCHEMES`, поэтому «любая схема кроме запрещённых» делается списком с
+  переопределёнными `__contains__` и `__iter__` (схемы регистрируемых URI передаются через
+  `contextvars` на время DCR-запроса). Очистку брошенных клиентов делает наша команда
+  `clear_unused_oauth_clients`, `cleartokens` есть в DOT.
 
 ## 4. Архитектура
 
@@ -191,8 +209,44 @@ domain, allow_create) -> (user, created)` (рефакторинг чистый, 
 `MOSES["OAUTH_LOGIN_PROVIDERS"]`, а `mbankid` отдаёт реализацию
 `mbankid.web.MbankIdWebLoginProvider`.
 
-### 5.1 Результат spike
-_Заполняется в шаге 1 плана._
+### 5.1 Результат spike (2026-12-18)
+
+**Метод и оговорка.** Разбор кода `django-moses-mbankid` 0.1.6, спецификации интеграции
+(`cashway_backend/docs/superpowers/specs/2026-09-09-mbank-id-login-design.md`) и клиента
+Flutter (`mbank_id_auth_launcher.dart`). Живой проход у банка (кабинет партнёра, телефон с
+приложением MBank) из этого окружения невозможен, поэтому пункты 2 и 3 ниже **не проверены
+вживую**.
+
+**Подтверждено по коду.**
+- Поток целиком браузерный и без нашего приложения: `GET https://mbank.cbk.kg/oauth2/v1/api/auth`
+  (`client_id`, `redirect_uri`, `scope`, `state`, `response_type=token`, `code_challenge`,
+  `code_challenge_method=S256`), банк возвращает пользователя на `redirect_uri?token=<код, 120 с>&state=`,
+  бэкенд меняет код (`POST {BASE}/oauth2/v1/api/token`, `grant_type=authorization_token`, нужны тот же
+  `redirect_uri`, `code_verifier`, `state`, `client_secret`) и читает `user_info`. Сервисы
+  `exchange_code_for_tokens` и `fetch_user_info` пакета уже отделены от view.
+- Flutter Web (`app.cashflow.kg`) уже проходит этот поток в обычном браузере (redirect_uri
+  `https://app.cashflow.kg/mbankid/callback`), значит банк обслуживает браузерный сценарий.
+- Универсальная ссылка iOS не мешает: AASA относится к `app.cashflow.kg`, наш адрес на
+  `api.cashflow.kg` останется в Safari.
+- `code_verifier`, `state`, `next` хранятся в Django-сессии; `state` сверяется при возврате.
+
+**Не проверено вживую (нужны банк и телефон).**
+1. Согласует ли банк ещё один redirect_uri (`https://api.cashflow.kg/oauth/login/mbankid/callback/`,
+   staging свой) на том же `client_id`; регистрирует его владелец (redirect_uri задаём мы, совпадение
+   побайтовое на `/auth` и `/token`).
+2. Что показывает `mbank.cbk.kg` на десктопе (подтверждение происходит внутри приложения MBank, то есть
+   телефон нужен в любом случае).
+3. Возврат в тот же браузер на телефоне.
+
+**Вердикт: MBank ID на веб-странице технически выполним, но в этой версии НЕ подключён.**
+Причины: нет подтверждённого redirect_uri у банка, нет живой проверки, и пакет `mbankid` до выхода
+moses 0.20.0 ограничен `django-moses <0.20`. Логин-страница выходит с паролем и SMS/Telegram-кодом;
+контракт `WebLoginProvider` в moses реализован и покрыт тестами на фейковом провайдере, так что
+MBank ID добавляется без правок moses: в `django-moses-mbankid` класс
+`mbankid.web.MbankIdWebLoginProvider` (`start`: PKCE + `state` в сессию, редирект на `/auth`;
+`callback`: сверка `state`, `exchange_code_for_tokens`, `fetch_user_info`, поиск существующего
+пользователя по телефону с `+` без создания, привязка `MbankIdentity`), и запись в
+`MOSES["OAUTH_LOGIN_PROVIDERS"]`. Отложено до согласования redirect_uri с банком.
 
 ## 6. Модель данных и миграции
 
@@ -225,13 +279,12 @@ _Заполняется в шаге 1 плана._
 
 ## 7. Эндпоинты
 
-Три точки подключения в проекте-потребителе:
+Две точки подключения в проекте-потребителе:
 
 ```python
 # project/urls.py
-path('moses/', include(moses_urls)),                              # как сейчас; + connections при OAUTH_ENABLED
-path('oauth/', include('moses.oauth.urls')),                      # протокол и страницы
-path('', include('moses.oauth.urls.well_known')),                 # /.well-known/* в корне домена
+path('moses/', include(moses_urls)),             # как сейчас; + oauth/connections/ (404 при OAUTH_ENABLED=False)
+path('', include('moses.oauth.urls')),           # /oauth/* и /.well-known/* одним include в корень
 ```
 
 Издатель (issuer) без пути: `https://api.cashflow.kg`. Так строгие клиенты находят
@@ -343,8 +396,8 @@ OAUTH2_PROVIDER = moses_oauth_provider_settings()   # в settings.py после 
 AUTHZ_RESPONSE_ISS,TOKEN_STORAGE}=True`; `OAUTH2_GRANT_TYPES_SUPPORTED=[authorization_code,
 refresh_token]`; `OAUTH2_RESPONSE_TYPES_SUPPORTED=["code"]`; `OAUTH2_TOKEN_ENDPOINT_AUTH_METHODS_SUPPORTED`
 из `OAUTH_DCR_AUTH_METHODS`; `ALLOWED_REDIRECT_URI_SCHEMES=["https","http"]+...`,
-`REDIRECT_URI_VALIDATOR=moses.oauth.validators.redirect_uri_validator` (http только
-loopback `localhost/127.0.0.1/[::1]`, https и разрешённые схемы), `ALLOW_LOCALHOST_LOOPBACK=True`;
+`ALLOWED_REDIRECT_URI_SCHEMES` = список «любая схема кроме запрещённых» (см. spike в разделе 3;
+http только loopback `localhost/127.0.0.1/[::1]`, проверяет DCR-подкласс), `ALLOW_LOCALHOST_LOOPBACK=True`;
 `REQUEST_APPROVAL_PROMPT="force"`; `PAR_ENABLED=False`; `DCR_ENABLED`,
 `DCR_REGISTRATION_PERMISSION_CLASSES=("moses.oauth.dcr.OpenRegistrationPermission",)`,
 `CIMD_ENABLED`; `OIDC_ISS_ENDPOINT=OAUTH_ISSUER`; `OAUTH2_PROTECTED_RESOURCE_*`;
