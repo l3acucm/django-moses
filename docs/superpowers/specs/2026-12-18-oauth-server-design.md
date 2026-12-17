@@ -259,7 +259,7 @@ MBank ID добавляется без правок moses: в `django-moses-mban
 
 | Что | Значение |
 |---|---|
-| redirect_uri у банка | prod `https://api.cashflow.kg/oauth/login/mbankid/callback/`, staging `https://staging-api.cashflow.kg/oauth/login/mbankid/callback/`; совпадение побайтовое, включая слэш в конце, на `/auth` и `/token`. Задаётся настройкой проекта `MOSES['OAUTH_MBANKID_REDIRECT_URI']` (читает провайдер, moses её не использует) |
+| redirect_uri у банка | prod `https://api.cashflow.kg/oauth/login/mbankid/callback/`, staging `https://staging-api.cashflow.kg/oauth/login/mbankid/callback/`; совпадение побайтовое, включая слэш в конце, на `/auth` и `/token`. Задаётся настройкой проекта `MBANKID['WEB_REDIRECT_URI']` (читает провайдер из `django-moses-mbankid`, moses её не использует) |
 | callback-URL в moses | `GET /oauth/login/mbankid/callback/?token=<код>&state=<state>` (общий маршрут `/oauth/login/<key>/callback/`, `key='mbankid'`) |
 | `state` | случайный (`moses.oauth.login.issue_state(request)`), одноразовый, хранится в сессии Django на домене api вместе с PKCE verifier; cookie `SameSite=Lax` переживает возврат верхнего уровня |
 
