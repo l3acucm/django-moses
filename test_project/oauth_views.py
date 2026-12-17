@@ -3,7 +3,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from moses.authentication import JWTAuthentication
+from moses.authentication import JWTAuthentication, JWTTokenUserAuthentication
 from moses.oauth.permissions import RequiresScope
 
 
@@ -30,6 +30,12 @@ class NoScopeGate(Base):
     permission_classes = [IsAuthenticated]
 
 
+class Stateless(Base):
+    authentication_classes = [JWTTokenUserAuthentication]
+    permission_classes = [IsAuthenticated, RequiresScope]
+    required_scopes = []
+
+
 class MissingKey(Base):
     permission_classes = [IsAuthenticated, RequiresScope]
     required_scopes = {'post': ['games:read']}
@@ -40,4 +46,5 @@ urlpatterns = [
     path('any/', AnyToken.as_view()),
     path('ungated/', NoScopeGate.as_view()),
     path('missing/', MissingKey.as_view()),
+    path('stateless/', Stateless.as_view()),
 ]

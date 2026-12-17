@@ -9,6 +9,7 @@ from rest_framework_simplejwt.exceptions import AuthenticationFailed, TokenError
 from rest_framework_simplejwt.models import TokenUser
 from rest_framework_simplejwt.settings import api_settings
 
+from moses.conf import settings as moses_settings
 from moses.models import CustomUser
 from moses.services.mfa import check_mfa_otp
 
@@ -31,6 +32,7 @@ class JWTAuthentication(authentication.BaseAuthentication):
     token provided in a request header.
     """
     www_authenticate_realm = 'api'
+    oauth_allowed = True
 
     def authenticate(self, request):
         header = self.get_header(request)
@@ -41,11 +43,20 @@ class JWTAuthentication(authentication.BaseAuthentication):
         if raw_token is None:
             return None
 
+        # A JWT has two dots; an OAuth access token (DOT) never has one.
+        if self.oauth_allowed and moses_settings.OAUTH_ENABLED and raw_token.count(b'.') != 2:
+            from moses.oauth.authentication import authenticate_oauth
+            return authenticate_oauth(request)
+
         validated_token = self.get_validated_token(raw_token)
 
         return self.get_user(validated_token), None
 
     def authenticate_header(self, request):
+        if moses_settings.OAUTH_ENABLED:
+            # RFC 9728: tells an MCP client where to find the authorization server.
+            from moses.oauth.errors import challenge
+            return challenge(request, **getattr(request, 'oauth2_error', {}))
         return '{0} realm="{1}"'.format(
             AUTH_HEADER_TYPES[0],
             self.www_authenticate_realm,
@@ -126,6 +137,8 @@ class JWTAuthentication(authentication.BaseAuthentication):
 
 
 class JWTTokenUserAuthentication(JWTAuthentication):
+    oauth_allowed = False  # stateless users can't carry a DB-backed token
+
     def get_user(self, validated_token):
         """
         Returns a stateless user object which is backed by the given validated
