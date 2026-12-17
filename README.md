@@ -481,6 +481,9 @@ class GameViewSet(viewsets.ModelViewSet):
 `WWW-Authenticate: Bearer error="insufficient_scope", scope="..."`. `JWTTokenUserAuthentication` (stateless) refuses
 OAuth tokens. Hide data from tokens with `is_oauth_request(request)` (for example other people's phone numbers).
 
+`manage.py check` fails (`moses.E020`, `E021`) if `OAUTH2_PROVIDER` weakens the secure set and (`moses.E030`) if a
+`required_scopes` names a scope that is not in `OAUTH_SCOPES`.
+
 **Rate limit.** `OAUTH_RATE_LIMIT = (20, 60)` requests per (user, application) in a fixed window, shared cache
 (Redis, not `LocMemCache`), answer 429 with `Retry-After` and a translated message. App JWTs are not limited.
 

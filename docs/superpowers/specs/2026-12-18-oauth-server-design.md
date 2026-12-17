@@ -1,7 +1,7 @@
 # OAuth-сервер в moses (для MCP-подключений к Cashflow)
 
 **Дата:** 2026-12-18
-**Статус:** реализовано в moses 0.20.0 по ответам владельца от 2026-12-18 (раздел 19); не вошло: MBank ID на веб-странице (раздел 5.1) и системные проверки `moses.E02x/E03x`
+**Статус:** реализовано в moses 0.20.0 по ответам владельца от 2026-12-18 (раздел 19); не вошло: MBank ID на веб-странице (раздел 5.1)
 **Версия moses:** 0.19.1 -> 0.20.0 (аддитивно, по умолчанию выключено)
 **Потребитель:** `cashway_backend` (Django 5.2, DRF, Redis-кэш, moses через poetry)
 
@@ -155,9 +155,10 @@
 
 Пакет: `moses/oauth/` (`defaults.py`, `conf.py`, `scopes.py`, `permissions.py`, `authentication.py`,
 `views.py` (согласие), `login.py`, `urls.py`, `gate.py`, `signals.py`, `revoke.py`, `dcr.py`,
-`connections.py`, `errors.py`; лимит и default-deny внутри `authentication.py`), шаблоны в
-`moses/templates/`; всё отвечает 404 при `OAUTH_ENABLED=False`. Отдельных `throttle.py`/`checks.py` нет:
-проверка настроек в `moses/conf.py`, системных проверок `moses.E02x/E03x` в v1 нет (DOT свои запускает).
+`connections.py`, `errors.py`, `checks.py`; лимит и default-deny внутри `authentication.py`), шаблоны в
+`moses/templates/`; всё отвечает 404 при `OAUTH_ENABLED=False`. Отдельного `throttle.py` нет.
+Проверка значений `MOSES` в `moses/conf.py`; системные проверки `moses.E020` (ослабленный `OAUTH2_PROVIDER`),
+`E021` (чужой бэкенд scopes), `E030` (опечатка в `required_scopes`) в `checks.py`.
 DOT ставится как опциональная зависимость: `django-moses[oauth]`. Импорты DOT ленивые,
 установка без `[oauth]` и без флага не меняется.
 

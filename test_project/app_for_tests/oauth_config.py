@@ -125,3 +125,33 @@ class MetadataTestCase(OAuthTestCase):
         path = self.client.get('/.well-known/oauth-protected-resource/mcp/').json()
         self.assertEqual(path['resource'], 'http://testserver/mcp')
         self.assertEqual(path['scopes_supported'], ['games:delete', 'games:read', 'games:signup'])
+
+
+class SystemChecksTestCase(OAuthTestCase):
+    def run_checks(self):
+        from moses.oauth.checks import check_oauth
+        return {e.id for e in check_oauth(None)}
+
+    def test_clean_config_has_no_errors(self):
+        self.assertEqual(self.run_checks(), set())
+
+    def test_nothing_is_checked_while_off(self):
+        with on(OAUTH_ENABLED=False):
+            self.assertEqual(self.run_checks(), set())
+
+    def test_unsafe_provider_settings(self):
+        from django.conf import settings
+        with override_settings(OAUTH2_PROVIDER={**settings.OAUTH2_PROVIDER, 'PKCE_REQUIRED': False,
+                                                'REQUEST_APPROVAL_PROMPT': 'auto'}):
+            self.assertIn('moses.E020', self.run_checks())
+        with override_settings(OAUTH2_PROVIDER={**settings.OAUTH2_PROVIDER,
+                                                'SCOPES_BACKEND_CLASS': 'oauth2_provider.scopes.SettingsScopes'}):
+            self.assertIn('moses.E021', self.run_checks())
+
+    def test_a_typo_in_required_scopes(self):
+        from test_project import oauth_views
+        oauth_views.Scoped.required_scopes = {'get': ['games:raed']}
+        try:
+            self.assertIn('moses.E030', self.run_checks())
+        finally:
+            oauth_views.Scoped.required_scopes = {'get': ['games:read'], 'post': ['games:read', 'games:signup']}
