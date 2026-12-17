@@ -305,16 +305,16 @@ class ExternalProviderTestCase(Page):
         self.assertEqual(response.status_code, 400)
         self.assertNotIn('_auth_user_id', self.client.session)
 
-    def test_state_has_the_oauth_prefix_and_is_single_use(self):
+    def test_state_is_single_use(self):
         start = self.client.get('/oauth/login/fake/')
-        self.assertIn('state=oauth.', start['Location'])
+        self.assertIn('state=', start['Location'])
         self.assertEqual(self.client.get(start['Location']).status_code, 302)
         self.assertEqual(self.client.get(start['Location']).status_code, 400)  # replay
 
     def test_a_bad_state_is_refused_before_the_provider_runs(self):
         start = self.client.get('/oauth/login/fake/')
         state = start['Location'].split('state=')[1]
-        for bad in ('', f'x{state}', state.replace('oauth.', 'other.'), 'oauth.forged'):
+        for bad in ('', f'x{state}', state[:-1], 'forged'):
             self.client.get('/oauth/login/fake/')  # a fresh state in the session each time
             response = self.client.get(f'/oauth/login/fake/callback/?who={PHONE}&state={bad}')
             self.assertEqual(response.status_code, 400, bad)

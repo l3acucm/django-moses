@@ -460,11 +460,10 @@ superusers and users with an MFA key, a per-IP failure limit (`OAUTH_LOGIN_IP_LI
 lasts an hour and ends with the consent decision; a session that was already there (admin) is left alone. External
 providers (for example MBank ID) implement `moses.oauth.login.WebLoginProvider` (`key`, `label(lang)`,
 `start(request)`, `callback(request) -> user | None`) and go into `OAUTH_LOGIN_PROVIDERS` by dotted path. Their return
-path is `/oauth/login/<key>/callback/` (for MBank ID: `/oauth/login/mbankid/callback/`, reached by a redirect from the
-address registered with the bank). **State contract:** `start` sends `moses.oauth.login.issue_state(request)` to the
-provider, a state of the form `oauth.<random>`; the callback view checks it (prefix `oauth.`, equal to the one in this
-session, usable once) before `callback` runs, so a provider cannot forget the CSRF check. `callback` may raise
-`WebLoginError('provider_no_account')` (or `provider_failed`) to show that text on the login page.
+path is `/oauth/login/<key>/callback/` (for MBank ID: `/oauth/login/mbankid/callback/`, the address registered with the bank,
+with the trailing slash). **State:** `start` sends `moses.oauth.login.issue_state(request)` to the provider; the callback
+view checks it (equal to the one in this session, usable once) before `callback` runs, so a provider cannot forget the
+CSRF check. `callback` may raise `WebLoginError('provider_no_account')` (or `provider_failed`) to show that text on the login page.
 
 **Using the tokens.** `moses.authentication.JWTAuthentication` accepts both token kinds in the same header (an app JWT
 has two dots, a DOT token none). An invalid token is 401 with `WWW-Authenticate: Bearer ... resource_metadata=...`
@@ -516,7 +515,7 @@ table that stays empty unless OAuth is on); with `OAUTH_ENABLED` also run DOT's 
 - `GET oauth/connections/` rows carry `last_used_at`: the last request made with that connection's OAuth access token
   (null if never), written at most once a minute per (user, application) through the cache; disconnecting forgets it.
   The value is a datetime, rendered like every other datetime of your project (epoch seconds with `DATETIME_FORMAT='%s'`).
-- Web-page providers get the `oauth.` state contract and `WebLoginError` (spec, section 5.1); the MBank ID provider
+- Web-page providers get the session-checked `state` (`issue_state`) and `WebLoginError` (spec, section 5.1); the MBank ID provider
   lives in `django-moses-mbankid` 0.2.0 (needs this release). Texts `provider_no_account` and `provider_failed`.
 
 ### 0.19.1

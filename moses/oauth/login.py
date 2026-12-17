@@ -23,7 +23,6 @@ SESSION_NEXT = 'moses_oauth_next'
 SESSION_SECONDS = 3600
 BACKEND = 'moses.authentication.MFAModelBackend'
 SESSION_STATE = 'moses_oauth_state'
-STATE_PREFIX = 'oauth.'  # contract with the redirect function that forwards a provider's callback here
 
 
 class WebLoginError(Exception):
@@ -35,16 +34,15 @@ class WebLoginError(Exception):
 
 
 def issue_state(request):
-    """A fresh `oauth.<random>` state for a provider's start(), remembered in the session."""
-    state = request.session[SESSION_STATE] = STATE_PREFIX + secrets.token_urlsafe(24)
+    """A fresh random state for a provider's start(), remembered in the session."""
+    state = request.session[SESSION_STATE] = secrets.token_urlsafe(24)
     return state
 
 
 def state_matches(request, state):
-    """One try per issued state: the format and the session's value must both match."""
+    """One try per issued state: it must equal the one in this session."""
     expected = request.session.pop(SESSION_STATE, '')
-    return bool(expected) and (state or '').startswith(STATE_PREFIX) and secrets.compare_digest(
-        expected.encode(), state.encode())
+    return bool(expected) and bool(state) and secrets.compare_digest(expected.encode(), state.encode())
 
 
 class WebLoginProvider:
