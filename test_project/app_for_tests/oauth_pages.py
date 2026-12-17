@@ -281,6 +281,12 @@ class FakeProvider(WebLoginProvider):
             raise WebLoginError('provider_no_account')
         return CustomUser.objects.filter(phone_number=request.GET.get('who')).first()
 
+    def foreign_callback(self, request):
+        if request.GET.get('relay'):
+            from django.http import HttpResponseRedirect
+            return HttpResponseRedirect('https://app.example/cb?' + request.META['QUERY_STRING'])
+        return None
+
 
 class ExternalProviderTestCase(Page):
     def setUp(self):
@@ -329,3 +335,17 @@ class ExternalProviderTestCase(Page):
 
     def test_unknown_provider_is_404(self):
         self.assertEqual(self.client.get('/oauth/login/other/').status_code, 404)
+
+    def test_a_foreign_state_goes_to_the_provider_hook(self):
+        response = self.client.get('/oauth/login/fake/callback/?relay=1&state=other')
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response['Location'], 'https://app.example/cb?relay=1&state=other')
+        self.assertNotIn('_auth_user_id', self.client.session)
+
+    def test_a_matching_state_never_reaches_the_hook(self):
+        start = self.client.get('/oauth/login/fake/')
+        response = self.client.get(start['Location'] + '&relay=1')
+        self.assertEqual(response['Location'], '/oauth/authorize/')
+
+    def test_a_foreign_state_without_a_hook_answer_is_400(self):
+        self.assertEqual(self.client.get('/oauth/login/fake/callback/?state=other').status_code, 400)

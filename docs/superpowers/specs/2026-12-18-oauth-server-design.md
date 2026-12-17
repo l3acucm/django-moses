@@ -276,6 +276,14 @@ MBank ID добавляется без правок moses: в `django-moses-mban
 `fetch_user_info`, поиск пользователя по телефону с `+` на `OAUTH_SITE_DOMAIN`, привязка `MbankIdentity`. **Новые аккаунты
 не создаются**: нет такого телефона (или аккаунт неактивен) -> `WebLoginError('provider_no_account')`.
 
+**Единый redirect_uri для всех потоков (решение владельца, 2026-12-18).** Тот же адрес банка используют OAuth-страница,
+мобильное приложение и Flutter web. `provider_callback` различает их по `state`: совпал с сессией -> вход как выше; не совпал ->
+необязательный хук `WebLoginProvider.foreign_callback(request) -> HttpResponse | None`; `None` -> 400 как раньше. Провайдер
+`mbankid` при заданном `MBANKID['WEB_RELAY_URL']` (например `https://app.cashflow.kg/mbankid/callback`) отвечает 302 на этот
+фиксированный URL с query без изменений (только GET, адрес берётся из настройки, не из запроса: open redirect исключён),
+вход завершает клиент через `POST /mbankid/token/complete/`. Этот эндпоинт (`django-moses-mbankid` 0.3.0) сверяет `redirect_uri`
+с `WEB_REDIRECT_URI` + `LEGACY_REDIRECT_URIS` (старые адреса app.cashflow.kg на переходный период, потом убрать).
+
 Остаётся: владелец регистрирует redirect_uri у банка; живой проход (телефон с MBank) не проверен.
 
 ## 6. Модель данных и миграции

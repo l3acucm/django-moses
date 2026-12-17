@@ -64,6 +64,12 @@ class WebLoginProvider:
     def callback(self, request):
         raise NotImplementedError
 
+    def foreign_callback(self, request):
+        """Called instead of callback() when `state` is not the one in this session (the provider's
+        redirect_uri is shared with flows that finish elsewhere, e.g. a mobile app). Return an
+        HttpResponse (a relay to a fixed, configured URL only) or None for the usual 400."""
+        return None
+
 
 def external_providers():
     return {p.key: p for p in (import_string(path)() for path in settings.OAUTH_LOGIN_PROVIDERS
@@ -198,6 +204,10 @@ def provider_callback(request, key):
             user = provider.callback(request)
         except WebLoginError as e:
             error = e.key
+    else:
+        foreign = provider.foreign_callback(request)
+        if foreign is not None:
+            return secure(foreign)
     if user is None or not user.is_active:
         return LoginView().render(request, error=text(error, lang), status=400)
     return secure(finish_login(request, user))

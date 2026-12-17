@@ -463,7 +463,7 @@ providers (for example MBank ID) implement `moses.oauth.login.WebLoginProvider` 
 path is `/oauth/login/<key>/callback/` (for MBank ID: `/oauth/login/mbankid/callback/`, the address registered with the bank,
 with the trailing slash). **State:** `start` sends `moses.oauth.login.issue_state(request)` to the provider; the callback
 view checks it (equal to the one in this session, usable once) before `callback` runs, so a provider cannot forget the
-CSRF check. `callback` may raise `WebLoginError('provider_no_account')` (or `provider_failed`) to show that text on the login page.
+CSRF check. A callback whose state is not this session's goes to the optional `foreign_callback(request) -> HttpResponse | None` (default `None`, i.e. 400); `django-moses-mbankid` 0.3.0 uses it to relay app/web sign-ins to a configured URL. `callback` may raise `WebLoginError('provider_no_account')` (or `provider_failed`) to show that text on the login page.
 
 **Using the tokens.** `moses.authentication.JWTAuthentication` accepts both token kinds in the same header (an app JWT
 has two dots, a DOT token none). An invalid token is 401 with `WWW-Authenticate: Bearer ... resource_metadata=...`
@@ -516,7 +516,7 @@ table that stays empty unless OAuth is on); with `OAUTH_ENABLED` also run DOT's 
   (null if never), written at most once a minute per (user, application) through the cache; disconnecting forgets it.
   The value is a datetime, rendered like every other datetime of your project (epoch seconds with `DATETIME_FORMAT='%s'`).
 - Web-page providers get the session-checked `state` (`issue_state`) and `WebLoginError` (spec, section 5.1); the MBank ID provider
-  lives in `django-moses-mbankid` 0.2.0 (needs this release). Texts `provider_no_account` and `provider_failed`.
+  lives in `django-moses-mbankid` (0.3.0 adds the relay; needs this release). `WebLoginProvider.foreign_callback` hook for callbacks with a foreign `state`. Texts `provider_no_account` and `provider_failed`.
 
 ### 0.19.1
 
