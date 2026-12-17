@@ -1,0 +1,32 @@
+{% extends "moses/oauth/base.html" %}
+{% block content %}
+{% if error %}
+<h1>{{ error.error }}</h1>
+<p>{{ error.description }}</p>
+{% else %}
+<h1>{{ title }}</h1>
+<p class="warning">{{ warning }}</p>
+<form method="post" id="consent">{% csrf_token %}
+    {% for field in form %}{% if field.is_hidden %}{{ field }}{% endif %}{% endfor %}
+    <p>{{ heading }}</p>
+    <ul class="scopes">
+        {% for code, description in scope_items %}
+        <li>{% if per_scope %}<label><input type="checkbox" name="granted" value="{{ code }}" checked> {{ description }}</label>{% else %}{{ description }}{% endif %}</li>
+        {% endfor %}
+    </ul>
+    {% for error in form.non_field_errors %}<p class="error">{{ error }}</p>{% endfor %}
+    <button type="submit">{{ deny }}</button>
+    <button type="submit" name="allow" value="1" class="primary" id="allow">{{ allow }}</button>
+</form>
+{% if per_scope %}
+<script>
+(function () {
+    var boxes = document.querySelectorAll('input[name=granted]'), allow = document.getElementById('allow');
+    function sync() { allow.disabled = !Array.prototype.some.call(boxes, function (b) { return b.checked; }); }
+    boxes.forEach(function (b) { b.addEventListener('change', sync); });
+    sync();
+})();
+</script>
+{% endif %}
+{% endif %}
+{% endblock %}

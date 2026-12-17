@@ -6,6 +6,7 @@ from django.utils.module_loading import import_string
 from django.utils.translation import gettext as _
 
 from moses.constants import strings
+from moses.oauth.defaults import OAUTH_DEFAULTS
 
 MOSES_SETTINGS_NAMESPACE = "MOSES"
 WITH_PASSWORD = "WITH_PASSWORD"
@@ -72,6 +73,7 @@ default_settings = {
     "TELEGRAM_AUTH_TEMP_TOKEN_EXPIRY_MINUTES": 5,
     "TELEGRAM_AUTH_DATA_MAX_AGE_SECONDS": 300,
     "MESSAGE_TEMPLATES": strings.DEFAULT_MESSAGE_TEMPLATES,
+    **OAUTH_DEFAULTS,
 }
 
 SETTINGS_TO_IMPORT = ["SEND_SMS_HANDLER", "PHONE_NUMBER_VALIDATOR", "SHORT_USER_SERIALIZER"]
@@ -91,6 +93,7 @@ class Settings:
         self._override_settings(overriden_settings)
         self._init_settings_to_import()
         self._validate_login_methods(overriden_settings)
+        self._init_oauth()
 
     def _validate_login_methods(self, overriden_settings):
         if 'PHONE_OTP_LOGIN' in overriden_settings:
@@ -104,6 +107,30 @@ class Settings:
                 "MOSES['LOGIN_METHODS'] must be a non-empty list of %r / %r, got %r"
                 % (WITH_PASSWORD, WITHOUT_PASSWORD, methods)
             )
+
+    def _init_oauth(self):
+        self.OAUTH_ISSUER = (self.OAUTH_ISSUER or self.URL_PREFIX or "").rstrip("/")
+        self.OAUTH_PROJECT_NAME = self.OAUTH_PROJECT_NAME or self.DOMAIN
+        self.OAUTH_SITE_DOMAIN = self.OAUTH_SITE_DOMAIN or self.DOMAIN
+        if not self.OAUTH_ENABLED:
+            return
+        bad = None
+        if not self.OAUTH_ISSUER:
+            bad = "OAUTH_ISSUER (or URL_PREFIX) is required"
+        elif not (isinstance(self.OAUTH_SCOPES, dict) and self.OAUTH_SCOPES):
+            bad = "OAUTH_SCOPES must be a non-empty {scope: {lang: description}} dict"
+        elif not set(self.OAUTH_DEFAULT_SCOPES) <= set(self.OAUTH_SCOPES):
+            bad = "OAUTH_DEFAULT_SCOPES must be a subset of OAUTH_SCOPES"
+        elif not self.OAUTH_ALLOWED_RESOURCES:
+            bad = "OAUTH_ALLOWED_RESOURCES must list at least one resource URL"
+        elif self.OAUTH_RATE_LIMIT is not None and len(self.OAUTH_RATE_LIMIT) != 2:
+            bad = "OAUTH_RATE_LIMIT must be (requests, window_seconds) or None"
+        elif not set(self.OAUTH_DCR_AUTH_METHODS) <= {"none", "client_secret_basic", "client_secret_post"}:
+            bad = "OAUTH_DCR_AUTH_METHODS: only none, client_secret_basic, client_secret_post"
+        elif not self.OAUTH_LOGIN_PROVIDERS:
+            bad = "OAUTH_LOGIN_PROVIDERS must not be empty"
+        if bad:
+            raise ImproperlyConfigured("MOSES: " + bad)
 
     def _load_default_settings(self):
         for setting_name, setting_value in default_settings.items():

@@ -11,6 +11,8 @@ app_name = 'api'
 admin.site.login_form = OTPAdminAuthenticationForm
 
 urlpatterns = [
+    path('', include('moses.oauth.urls')),
+    path('test-oauth/', include('test_project.oauth_views')),
     path('admin/', admin.site.urls),
     path('', include(urls, namespace='moses'))
 ]
