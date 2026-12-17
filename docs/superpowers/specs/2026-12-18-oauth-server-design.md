@@ -1,0 +1,694 @@
+# OAuth-сервер в moses (для MCP-подключений к Cashflow)
+
+**Дата:** 2026-12-18
+**Статус:** спецификация написана, ждёт ответов владельца на открытые вопросы (раздел 19), затем план реализации
+**Версия moses:** 0.19.1 -> 0.20.0 (аддитивно, по умолчанию выключено)
+**Потребитель:** `cashway_backend` (Django 5.2, DRF, Redis-кэш, moses через poetry)
+
+## 1. Зачем и границы
+
+Владелец хочет, чтобы внешние ИИ-клиенты (Claude, ChatGPT, Cursor, MCP Inspector и т.п.)
+подключались к аккаунту пользователя Cashflow через MCP. Для этого нужен
+стандартный OAuth 2.1-сервер: пользователь в браузере входит, видит экран согласия и
+выдаёт клиенту ограниченный набор прав (scopes).
+
+Разделение ответственности (решение владельца, не меняется):
+
+| Слой | Кто | Что делает |
+|---|---|---|
+| Вход пользователя | moses | логин в браузере (MBank ID, пароль, SMS-код, TOTP), JWT приложения |
+| OAuth-протокол | django-oauth-toolkit (DOT) 3.4+ | authorization code + PKCE, refresh, отзыв, DCR, метаданные |
+| Склейка, экран согласия, scopes, лимиты, отзыв | **moses** (новый подпакет `moses/oauth/`) | эта спецификация |
+| MCP-слой (JSON-RPC, tools) | `cashway_backend/project/mcp/` | не часть moses, сторонних MCP-пакетов нет |
+
+Вне границ: сам MCP-слой; ограничение выдачи телефонов (делается в cashway_backend,
+раздел 15); экран «Подключённые приложения» во Flutter (нужны только эндпоинты,
+раздел 7); CIMD (поддержка заложена настройкой, по умолчанию выключена, вопрос 8).
+
+## 2. Решения владельца (зафиксированы)
+
+1. moses = вход, DOT = OAuth. MCP-слой тонкий, внутри cashway_backend, moses его не касается.
+2. Scopes живут в `MOSES`-конфиге проекта (реестр `{scope: описание на ru/en/ky}`);
+   moses читает конфиг, показывает на экране согласия, проверяет permission-классом
+   `RequiresScope`. Токены обычного входа (JWT приложения) имеют все scopes.
+3. Список scopes cashflow (25): `profile:read, profiles:read, games:read, seasons:read,
+   standings:read, participations:read, wallet:read, passes:read, events:read, ads:read,
+   community:read, notifications:read, gallup:read, games:signup, games:leave,
+   games:create, games:update, games:delete, games:score, feedback:write,
+   certificates:gift, certificates:claim, follows:write, ads:write, invite:write`.
+   Оплаты, редактирование профиля, удаление аккаунта и коды подтверждения не входят
+   ни в один scope.
+4. Токены: access 5 минут, refresh 90 дней, в БД (DOT, не JWT), отзыв мгновенный,
+   авто-отзыв при удалении аккаунта и смене пароля. Лимит 20 запросов в минуту на
+   токен (настройка в MOSES), ответ 429 «Слишком много запросов. Подождите минуту и
+   попробуйте снова.»
+5. Регистрация клиентов: открытая DCR; на экране согласия название клиента, домен
+   redirect URI и пометка «непроверенное приложение». Поддержать MCP-требования
+   (метаданные `/.well-known/oauth-authorization-server` и protected-resource,
+   `WWW-Authenticate` при 401).
+6. Страница согласия в браузере: вход через MBank ID **и** логин/пароль/OTP (TOTP для
+   суперюзеров). Первый шаг плана: spike — работает ли MBank ID на веб-странице вне
+   приложения; если нет, зафиксировать в спецификации, не молча отрезать.
+7. Тексты согласия на ru/en/ky (раздел 11); описания scope по одному короткому
+   предложению, хранятся в конфиге проекта.
+8. Суперюзеры могут подключаться (видят телефоны); ведущие как обычные пользователи;
+   телефоны других людей через OAuth-токены не отдаются обычным игрокам и ведущим
+   (реализуется в cashway_backend; точка интеграции: признак «запрос по OAuth-токену»
+   на request, раздел 15).
+9. Нужны эндпоинты списка подключений и отзыва для экрана «Подключённые приложения».
+
+## 3. Что подтверждено документацией DOT (3.4.x, читалось 2026-12-18)
+
+- Релизы: 3.4.0 (2026-07-23, роль MCP authorization server), 3.4.1 (2026-08-21), 3.4.2
+  (2026-12-03). После 3.4.2 в `master` уже есть изменения (Django 5.2 и Python 3.11
+  минимум; DCR принимает `logo_uri/client_uri/policy_uri/tos_uri`; троттлы DRF по
+  клиенту; `can_introspect`). **Закрепляем `django-oauth-toolkit>=3.4.2,<4.0`.**
+  moses требует Python >=3.13 и Django 5.2, совместимо.
+- 3.4.0: RFC 8414 (метаданные сервера), RFC 9728 (метаданные ресурса), RFC 7591/7592
+  (DCR + управление), CIMD, RFC 8707 (resource indicators, привязка токена к
+  аудитории), RFC 9700, RFC 9207 (`iss`). Ключевое в 3.4.1: redirect URI теперь
+  сравнивается точно (без query и фрагмента); отзыв access-токена отзывает и связанный
+  refresh.
+- Настройки DOT (`OAUTH2_PROVIDER`): `SCOPES`/`SCOPES_BACKEND_CLASS`, `DEFAULT_SCOPES`,
+  `PKCE_REQUIRED` (True по умолчанию), `ACCESS_TOKEN_EXPIRE_SECONDS`,
+  `REFRESH_TOKEN_EXPIRE_SECONDS` (идле-срок, проверяется при предъявлении),
+  `ROTATE_REFRESH_TOKEN` (True), `REFRESH_TOKEN_REUSE_PROTECTION`,
+  `REFRESH_TOKEN_GRACE_PERIOD_SECONDS`, `ALLOWED_REDIRECT_URI_SCHEMES`,
+  `ALLOW_LOCALHOST_LOOPBACK`, `REDIRECT_URI_VALIDATOR`, `DCR_ENABLED`,
+  `DCR_REGISTRATION_PERMISSION_CLASSES`, `DCR_REGISTRATION_TOKEN_EXPIRE_SECONDS`,
+  `CIMD_ENABLED`, `RESOURCE_SERVER_TOKEN_RESOURCE_VALIDATOR`,
+  `OAUTH2_PROTECTED_RESOURCE_IDENTIFIER`, `OAUTH2_PROTECTED_RESOURCE_AUTHORIZATION_SERVERS`,
+  `OIDC_ISS_ENDPOINT` (issuer явно), `COMPLIANT_BCP_RFC9700_*` (S256-only PKCE, запрет
+  implicit/password, хранение токенов хэшами, `iss` в ответе авторизации, запрет
+  токена в query), `REQUEST_APPROVAL_PROMPT`, `PAR_ENABLED` (включён по умолчанию).
+- DCR: `POST /<prefix>/register/` -> 201 с `client_id`, `registration_access_token`,
+  `registration_client_uri`; `GET/PUT/DELETE /register/{client_id}/` по RFC 7592.
+  По умолчанию регистрация только для сессионных пользователей; открыть её можно
+  `oauth2_provider.dcr.AllowAllDCRPermission` или своим permission-классом
+  (`has_permission(request)`). **Встроенного троттлинга регистрации нет**, документация
+  прямо советует ограничивать эндпоинт. Приложения, созданные через DCR, получают
+  `registration_source="dcr"` и по умолчанию `can_introspect=True`.
+- DCR принимает любые `grant_types` из поддерживаемых (по одному на клиента) и методы
+  `private_key_jwt`/`client_secret_jwt` (последний тянет `jwks_uri` наружу, SSRF-поверхность).
+  Это нужно сузить (раздел 8).
+- Экран согласия: шаблон `oauth2_provider/authorize.html`; контекст `scopes`,
+  `scopes_descriptions`, `application`, `redirect_host`, `client_id_host` (CIMD).
+  Отдельной пометки «непроверенный» DOT не рисует, её делаем сами. Шаблоны
+  переопределяются папкой `oauth2_provider/` с тем же именем.
+- Кастомный бэкенд scope: `BaseScopes` с `get_all_scopes/get_available_scopes/get_default_scopes`,
+  подключается `SCOPES_BACKEND_CLASS`. Через него реестр из `MOSES` попадает в DOT.
+- DRF-часть DOT: `OAuth2Authentication`, `TokenHasScope` и т.д., `OAuth2ProtectedResourceAuthentication`
+  (добавляет `resource_metadata` в `WWW-Authenticate`). Throttle DOT ключуется по клиенту,
+  не по токену, нам не подходит.
+- Метаданные: `metadata_urlpatterns` монтируются **в корень домена** для строгих клиентов
+  (`/.well-known/oauth-authorization-server`, `/.well-known/oauth-protected-resource[/path]`),
+  сам OAuth под префиксом. Маршрут ресурса называется `oauth-resource-metadata`.
+- Management-команды: `cleartokens`, `cleardcrapplications`, `clearcimdapplications`,
+  `createapplication`.
+
+Что в документации не удалось подтвердить (проверяется spike-ом в шаге 1 плана на
+исходниках 3.4.2): точные имена URL-листов `authorization_server.urls`; рекламирует ли
+метаданные `introspection_endpoint` безусловно; можно ли подклассить DCR-view; формат
+аргументов `cleardcrapplications`; работает ли audience-проверка, если у токена нет
+`resource`.
+
+## 4. Архитектура
+
+```
+Клиент (MCP) --1--> GET /.well-known/oauth-protected-resource/mcp   (RFC 9728)
+             --2--> GET /.well-known/oauth-authorization-server     (RFC 8414)
+             --3--> POST /oauth/register/                           (DCR, открыто, лимит по IP)
+             --4--> браузер: GET /oauth/authorize/?...&code_challenge=...&resource=...
+                       |- нет сессии -> /oauth/login/ (пароль | SMS-код | MBank ID) + TOTP
+                       `- экран согласия (название, домен, «непроверенное», scopes) -> Разрешить
+             --5--> POST /oauth/token/ (code + code_verifier) -> access (5 мин) + refresh (90 дн)
+             --6--> POST /mcp/  Authorization: Bearer <opaque>   -> JWTAuthentication
+                       |- токен с 2 точками -> JWT приложения (все scopes)
+                       `- иначе -> DOT AccessToken (scopes из токена) + лимит 20/мин
+Приложение (Flutter) --JWT--> GET/DELETE /moses/oauth/connections/   (отзыв)
+```
+
+Принцип: в moses живёт только то, чего нет в DOT (логин-страница, согласие, scopes из
+конфига проекта, склейка двух типов токенов, лимит по токену, отзыв по событиям).
+Протокол не переписываем.
+
+Пакет: `moses/oauth/` (`conf.py` хелпер настроек, `scopes.py`, `permissions.py`,
+`authentication.py`, `views.py`, `login.py`, `urls.py`, `signals.py`, `throttle.py`,
+`checks.py`, `dcr.py`, `templates/`), подключается только при `OAUTH_ENABLED=True`.
+DOT ставится как опциональная зависимость: `django-moses[oauth]`. Импорты DOT ленивые,
+установка без `[oauth]` и без флага не меняется.
+
+## 5. Spike: MBank ID на веб-странице (ШАГ 1 ПЛАНА, до остального кода)
+
+**Что известно** (из `cashway_backend/docs/superpowers/specs/2026-09-09-mbank-id-login-design.md` и
+кода `django-moses-mbankid` 0.1.6):
+
+- Поток целиком клиентский: клиент сам генерирует PKCE, открывает
+  `https://mbank.cbk.kg/oauth2/v1/api/auth`, пользователь подтверждает **внутри приложения
+  MBank**, банк редиректит на `redirect_uri` с параметром `token` (это auth-code, TTL 120 с)
+  и `state`. Бэкенд (`MbankIdSignInCompleteView`) меняет код (`grant_type=authorization_token`),
+  берёт `user_info`, находит/создаёт `CustomUser` по телефону.
+- Веб уже поддержан: у Flutter Web (`app.cashflow.kg`) свой redirect_uri. Значит
+  веб-редирект у банка работает; вопрос в **нашем** новом redirect_uri и в браузерном UX.
+- Сервисы `exchange_code_for_tokens` / `fetch_user_info` уже отдельны от view; логика
+  «найти или создать пользователя» сидит внутри view.
+
+**Что неизвестно и проверяется spike-ом:**
+
+1. Разрешит ли банк зарегистрировать ещё один redirect_uri
+   (`https://api.cashflow.kg/oauth/login/mbankid/callback/`, на staging свой). Открытый
+   пункт старой спеки: один `client_id` на несколько redirect_uri или пары.
+2. UX на десктопе без телефона под рукой: что показывает `mbank.cbk.kg` (QR/ввод номера
+   или только deep link в приложение).
+3. UX на телефоне в Safari/Chrome: открывается ли приложение MBank, возвращается ли
+   пользователь в тот же браузер и на тот же URL; не теряется ли сессия Django (cookie
+   `SameSite=Lax` переживает возврат верхнего уровня, должно работать).
+4. Что хранить между шагами: `code_verifier`, `state`, `next` лежат в Django-сессии;
+   `state` должен проверяться при возврате (защита от CSRF логина).
+
+**Объём spike (минимум, без продакшн-кода):** во вспомогательной ветке `django-moses-mbankid`
+вынести из view функцию `authenticate_with_mbankid(code, code_verifier, redirect_uri, state,
+domain, allow_create) -> (user, created)` (рефакторинг чистый, view остаётся тонким);
+на staging поднять временную страницу `login/mbankid/` (start + callback) и пройти поток
+вручную на десктопе и телефоне. Результат записывается сюда, в раздел 5.1 «Результат spike»
+(дата, что работает, что нет), и владельцу уходит сообщение.
+
+**Критерий:**
+- Работает на телефоне и десктопе -> MBank ID входит в страницу логина как провайдер.
+- Работает только на телефоне -> провайдер остаётся, на десктопе страница показывает
+  подсказку «откройте эту страницу на телефоне или войдите по SMS-коду».
+- Не работает вообще (банк не регистрирует redirect_uri / нет браузерного сценария) ->
+  логин-страница выходит с паролем и SMS-кодом, MBank ID вписывается в раздел 5.1 как
+  **отложенный с причиной**, владельцу сообщается явно. Молча не отрезаем.
+
+Архитектурно moses не импортирует `mbankid` (пакет приватный, по договору с банком
+протокол нельзя публиковать). Контракт: moses определяет интерфейс
+`WebLoginProvider` (`key`, `label(lang)`, `start(request) -> HttpResponse`,
+`callback(request) -> user | error`), проект перечисляет провайдеры в
+`MOSES["OAUTH_LOGIN_PROVIDERS"]`, а `mbankid` отдаёт реализацию
+`mbankid.web.MbankIdWebLoginProvider`.
+
+### 5.1 Результат spike
+_Заполняется в шаге 1 плана._
+
+## 6. Модель данных и миграции
+
+**Новых моделей moses не добавляет.** Используются стандартные модели DOT, без swap:
+
+| Модель DOT | Использование |
+|---|---|
+| `Application` | зарегистрированный клиент (DCR), `registration_source="dcr"`; `user` пуст |
+| `Grant` | одноразовый auth-code (60 с по умолчанию) |
+| `AccessToken` | `scope`, `expires`, `user`, `application`, `source_refresh_token` |
+| `RefreshToken` | идле-срок 90 дней, ротация, `revoked` |
+
+Почему без swap: нам не нужны свои поля (все «непроверенные», подтверждения нет),
+а swap-миграции DOT 3.4 требуют бэкфилла контрольных сумм. Цена: добавить своё поле в
+`Application` позже будет дорого (риск 4).
+
+Миграции:
+- moses: **миграции нет**. (Отдельно: у потребителя `makemigrations --check` уже показывает
+  одну старую ожидающую миграцию moses `0009` из-за дрейфа `LANGUAGE_CHOICES`/`Meta`,
+  к этой работе не относится; не смешивать, не лечить в этой ветке.)
+- Потребитель: добавить `oauth2_provider` в `INSTALLED_APPS` и выполнить миграции DOT.
+  Миграции DOT используют `swappable_dependency(AUTH_USER_MODEL)`, и FK на пользователя
+  получается UUID (PK `CustomUser` это UUID); проверить на пустой БД и на копии staging.
+- `moses` должен стоять в `INSTALLED_APPS` **раньше** `oauth2_provider` (шаблон
+  `oauth2_provider/authorize.html` из moses должен победить, как сейчас с `admin/login.html`).
+- Включить хранение токенов хэшами (`COMPLIANT_BCP_RFC9700_TOKEN_STORAGE=True`) **до**
+  первой выдачи токена: включение позже оставляет старые токены в открытом виде.
+- Чистка: celery beat ежедневно `cleartokens` и `cleardcrapplications` (брошенные DCR-клиенты
+  без токенов старше `OAUTH_DCR_UNUSED_TTL_DAYS`); добавляется в cashway_backend.
+
+## 7. Эндпоинты
+
+Три точки подключения в проекте-потребителе:
+
+```python
+# project/urls.py
+path('moses/', include(moses_urls)),                              # как сейчас; + connections при OAUTH_ENABLED
+path('oauth/', include('moses.oauth.urls')),                      # протокол и страницы
+path('', include('moses.oauth.urls.well_known')),                 # /.well-known/* в корне домена
+```
+
+Издатель (issuer) без пути: `https://api.cashflow.kg`. Так строгие клиенты находят
+`/.well-known/oauth-authorization-server` без вставки пути. Задаётся явно
+(`OIDC_ISS_ENDPOINT`), чтобы не зависеть от прокси.
+
+### 7.1 Протокол (без JWT, для внешних клиентов)
+
+| Метод и путь | Откуда | Заметки |
+|---|---|---|
+| `GET /.well-known/oauth-authorization-server` | DOT RFC 8414 | `issuer`, endpoints, `scopes_supported` из реестра, `code_challenge_methods_supported=[S256]`, `registration_endpoint`, `grant_types_supported=[authorization_code, refresh_token]` |
+| `GET /.well-known/oauth-protected-resource[/mcp]` | DOT RFC 9728 | `resource`, `authorization_servers`, `scopes_supported` |
+| `POST /oauth/register/` | DOT DCR (подкласс moses) | открыто, лимит по IP, см. раздел 8 |
+| `GET/PUT/DELETE /oauth/register/{client_id}/` | DOT RFC 7592 | по `registration_access_token` |
+| `GET, POST /oauth/authorize/` | подкласс `AuthorizationView` | согласие всегда спрашивается (`REQUEST_APPROVAL_PROMPT="force"`, `skip_authorization` не выставляется) |
+| `POST /oauth/token/` | DOT | `authorization_code`, `refresh_token` |
+| `POST /oauth/revoke_token/` | DOT RFC 7009 | |
+
+**Не монтируем:** `introspect/` (у DCR-клиентов `can_introspect=True` по умолчанию; нам не
+нужен), device flow, PAR (`PAR_ENABLED=False`), управленческие страницы DOT
+(`applications/`, `authorized_tokens/`), OIDC (`OIDC_ENABLED=False`, `openid` не в реестре).
+Если метаданные всё равно рекламируют `introspection_endpoint`, подкласс metadata-view
+вычищает поле (проверяется spike-ом).
+
+### 7.2 Браузерные страницы (сессия Django, без JWT)
+
+| Путь | Что |
+|---|---|
+| `GET/POST /oauth/login/` | выбор способа входа и форма (раздел 10) |
+| `POST /oauth/login/code/request/` | отправка SMS-кода (через `otp_login`, те же лимиты) |
+| `GET /oauth/login/<provider>/` и `/oauth/login/<provider>/callback/` | внешние провайдеры (MBank ID) |
+
+### 7.3 API для приложения (JWT приложения; OAuth-токены сюда НЕ допускаются)
+
+`GET /moses/oauth/connections/` -> список подключённых приложений пользователя:
+
+```json
+{"data": [{
+  "id": 17,
+  "name": "Claude",
+  "redirect_host": "claude.ai",
+  "logo_uri": null,
+  "scopes": [{"code": "games:read", "description": "Смотреть игры"}],
+  "connected_at": "2026-12-18T10:00:00Z",
+  "last_token_issued_at": "2026-12-18T12:05:00Z",
+  "expires_at": "2027-03-18T12:05:00Z"
+}], "errors": {}}
+```
+
+Формат конверта как у остального API cashflow (`CustomJSONRenderer`). Подключением считается
+пара (пользователь, приложение) с живым refresh-токеном или неистёкшим access-токеном.
+`scopes` берутся из scope последнего токена; описание на языке пользователя
+(`preferred_language`). `last_token_issued_at` = последний выпуск/ротация токена
+(отдельного «последнего использования» не пишем: запись в БД на каждый запрос ради поля
+в UI не стоит; вопрос 9).
+
+`DELETE /moses/oauth/connections/{application_id}/` -> 204. Отзывает все access- и
+refresh-токены пользователя этого приложения и неиспользованные grants. Сам `Application`
+не трогается (им могут пользоваться другие). 404, если подключения нет.
+
+Оба эндпоинта: `IsAuthenticated`, и отказ, если запрос пришёл по OAuth-токену
+(приложение «Подключённые приложения» не должно управляться из подключённого агента).
+Это следует из default-deny (раздел 9), отдельного кода не требует.
+
+## 8. Настройки MOSES
+
+Все ключи новые, по умолчанию `OAUTH_ENABLED=False`. Они читаются через существующий
+`moses.conf.Settings`; неизвестные/невалидные значения при включении дают
+`ImproperlyConfigured` (как `LOGIN_METHODS`) плюс системные проверки (`checks.py`).
+
+| Ключ | По умолчанию | Смысл |
+|---|---|---|
+| `OAUTH_ENABLED` | `False` | выключатель всего подпакета |
+| `OAUTH_ISSUER` | `URL_PREFIX` | issuer, без слеша на конце |
+| `OAUTH_PROJECT_NAME` | `DOMAIN` | название продукта в текстах («Cashflow») |
+| `OAUTH_SCOPES` | `{}` (обязателен непустой) | реестр `{scope: {lang: описание}}` |
+| `OAUTH_DEFAULT_SCOPES` | `[]` | что выдавать, если клиент не указал scope; пустой список = `invalid_scope` (вопрос 6) |
+| `OAUTH_ACCESS_TOKEN_TTL` | `300` | секунды |
+| `OAUTH_REFRESH_TOKEN_TTL` | `7776000` (90 дней) | идле-срок, секунды |
+| `OAUTH_RATE_LIMIT` | `(20, 60)` | (запросов, окно секунд) на токен; `None` = без лимита |
+| `OAUTH_ALLOWED_RESOURCES` | `[]` | допустимые значения `resource` (RFC 8707), например `["https://api.cashflow.kg/mcp"]`; при включённом OAuth обязателен непустой |
+| `OAUTH_REQUIRE_RESOURCE` | `True` | запрос без `resource` отклоняется `invalid_target` |
+| `OAUTH_DCR_ENABLED` | `True` | |
+| `OAUTH_DCR_IP_LIMIT` | `(10, 3600)` | регистраций с одного IP; ответ 429 |
+| `OAUTH_DCR_AUTH_METHODS` | `("none", "client_secret_basic", "client_secret_post")` | JWT-методы запрещены (SSRF по `jwks_uri`) |
+| `OAUTH_DCR_UNUSED_TTL_DAYS` | `7` | когда брошенных клиентов удалять (команда очистки) |
+| `OAUTH_REDIRECT_SCHEMES` | `()` | разрешённые кастомные схемы (`cursor`, `vscode`...) сверх https и loopback http |
+| `OAUTH_RESERVED_CLIENT_NAMES` | `()` | нельзя регистрировать клиента с такими именами (анти-фишинг) |
+| `OAUTH_CIMD_ENABLED` | `False` | |
+| `OAUTH_LOGIN_PROVIDERS` | `("password", "code")` | порядок и состав способов входа; внешние задаются dotted-путём класса `WebLoginProvider` |
+| `OAUTH_LOGIN_IP_LIMIT` | `(10, 600)` | неудачных входов на странице с IP |
+| `OAUTH_SITE_DOMAIN` | `DOMAIN` | `Site.domain` пользователей, входящих на странице |
+| `OAUTH_ALLOW_REGISTRATION` | `False` | создавать ли новый аккаунт при входе через OAuth-страницу (вопрос 1) |
+| `OAUTH_TEXTS` | английские дефолты | тексты экрана согласия и ошибок по языкам (раздел 11) |
+
+Коды языков в `OAUTH_SCOPES` и `OAUTH_TEXTS` те же, что в `LANGUAGE_CHOICES` проекта. В cashflow
+кыргызский называется `kg` (не `ky`); словари используют `kg` (вопрос 7).
+
+Вспомогательная функция `moses.oauth.conf.provider_settings(overrides=None)` собирает
+**безопасный набор `OAUTH2_PROVIDER`** из этих ключей, чтобы проект не дублировал числа:
+
+```python
+OAUTH2_PROVIDER = moses_oauth_provider_settings()   # в settings.py после MOSES
+```
+
+Что она выставляет: `SCOPES_BACKEND_CLASS=moses.oauth.scopes.MosesScopes`; TTL;
+`ROTATE_REFRESH_TOKEN=True`, `REFRESH_TOKEN_REUSE_PROTECTION=True`,
+`REFRESH_TOKEN_GRACE_PERIOD_SECONDS=0`; `PKCE_REQUIRED=True`;
+`COMPLIANT_BCP_RFC9700_{IMPLICIT_GRANT,PASSWORD_GRANT,PKCE_METHOD,ACCESS_TOKEN_TRANSPORT,
+AUTHZ_RESPONSE_ISS,TOKEN_STORAGE}=True`; `OAUTH2_GRANT_TYPES_SUPPORTED=[authorization_code,
+refresh_token]`; `OAUTH2_RESPONSE_TYPES_SUPPORTED=["code"]`; `OAUTH2_TOKEN_ENDPOINT_AUTH_METHODS_SUPPORTED`
+из `OAUTH_DCR_AUTH_METHODS`; `ALLOWED_REDIRECT_URI_SCHEMES=["https","http"]+...`,
+`REDIRECT_URI_VALIDATOR=moses.oauth.validators.redirect_uri_validator` (http только
+loopback `localhost/127.0.0.1/[::1]`, https и разрешённые схемы), `ALLOW_LOCALHOST_LOOPBACK=True`;
+`REQUEST_APPROVAL_PROMPT="force"`; `PAR_ENABLED=False`; `DCR_ENABLED`,
+`DCR_REGISTRATION_PERMISSION_CLASSES=("moses.oauth.dcr.OpenRegistrationPermission",)`,
+`CIMD_ENABLED`; `OIDC_ISS_ENDPOINT=OAUTH_ISSUER`; `OAUTH2_PROTECTED_RESOURCE_*`;
+`RESOURCE_SERVER_TOKEN_RESOURCE_VALIDATOR` по умолчанию DOT (проверка аудитории).
+Системная проверка `moses.E02x` ругается, если проект перебил эти значения на небезопасные
+(PKCE выключен, grant password/implicit, токены не хэшируются и т.п.).
+
+### DCR: сужение по умолчанию
+
+`moses.oauth.dcr` (подкласс DCR-view; если подклассить нельзя, то permission-класс,
+читающий JSON-тело, выбор делается в spike):
+- лимит `OAUTH_DCR_IP_LIMIT` через `otp_login.count_hit` (общий Redis-кэш);
+- `grant_types` только `authorization_code` (+`refresh_token`), `response_types` только `code`;
+- `token_endpoint_auth_method` из `OAUTH_DCR_AUTH_METHODS`; `jwks`/`jwks_uri` отклоняются;
+- `redirect_uris`: непусто, максимум 5, политика схем из раздела выше;
+- `client_name`: 1..100 символов, без управляющих и bidi-символов, не из
+  `OAUTH_RESERVED_CLIENT_NAMES` (сравнение без регистра и пробелов); `logo_uri/client_uri`
+  принимаются (https, как в DOT), но логотип на экране согласия **не показываем** в v1
+  (внешняя картинка = трекинг и подмена доверия); вопрос 10;
+- `can_introspect=False` принудительно;
+- запись в лог (structlog) `oauth_client_registered` с IP, именем, redirect-доменами.
+
+## 9. Scopes и `RequiresScope`
+
+```python
+from moses.oauth.permissions import RequiresScope
+
+class GameViewSet(viewsets.ModelViewSet):
+    permission_classes = [IsAuthenticated, RequiresScope]
+    required_scopes = {                     # по action; либо список для всей вью
+        'list': ['games:read'], 'retrieve': ['games:read'],
+        'create': ['games:create'], 'partial_update': ['games:update'],
+        'destroy': ['games:delete'],
+    }
+```
+
+Правила:
+1. Запрос по JWT приложения: `RequiresScope` пропускает всегда (все scopes).
+2. Запрос по OAuth-токену: нужны **все** scopes из `required_scopes` для данного
+   action/метода (AND). Ключ action/метода отсутствует = **отказ** (default-deny).
+   `required_scopes = []` (явно пустой) = «достаточно любого валидного OAuth-токена»
+   (для MCP-эндпоинта, где scope проверяется по инструменту).
+3. Отказ: 403, код `oauth_insufficient_scope`, заголовок
+   `WWW-Authenticate: Bearer error="insufficient_scope", scope="<нужные>", resource_metadata="..."`
+   (чтобы MCP-клиент мог запросить расширение прав). DRF сам такой заголовок для 403 не
+   ставит, это делает обработчик исключений moses (`moses.common.exception_handlers`).
+4. Функциональная форма для MCP-слоя: `moses.oauth.scopes.require_scopes(request, ["games:read"])`
+   (бросает то же исключение, для JWT ничего не делает).
+5. Реестр читается `MosesScopes` (бэкенд DOT): `get_all_scopes` = ключи `OAUTH_SCOPES` с
+   описанием на языке по умолчанию, `get_available_scopes` = все, `get_default_scopes` =
+   `OAUTH_DEFAULT_SCOPES`. Клиент, запросивший неизвестный scope, получает `invalid_scope`.
+   Несуществующий scope в `required_scopes` ловит системная проверка `moses.E03x`
+   (обход всех URL-ов при `manage.py check`), это защита от опечаток.
+
+**Default-deny на уровне аутентификации** (главная защита от «забыли поставить permission»):
+после успешной проверки OAuth-токена аутентификатор проверяет, что у view среди
+`get_permissions()` есть экземпляр `RequiresScope`. Нет -> 403
+`oauth_scope_not_allowed`. Так все существующие эндпоинты cashflow (оплаты, профиль,
+удаление аккаунта, коды подтверждения, админские) по OAuth недоступны автоматически, пока
+их не пометили явно, даже если у них свой `permission_classes` без `RequiresScope`.
+Эндпоинты `connections/` (7.3) тоже закрыты для OAuth по этому же правилу.
+
+## 10. Интеграция с `JWTAuthentication` moses (два типа токенов в одном заголовке)
+
+Токены различаются по форме: JWT всегда `xxx.yyy.zzz` (две точки); токен DOT это случайная
+строка `[A-Za-z0-9]` без точек (дефолтный генератор oauthlib; закрепляется тестом).
+
+`moses.authentication.JWTAuthentication.authenticate` (при `OAUTH_ENABLED`):
+
+```
+raw = bearer из заголовка
+if raw.count(b'.') == 2:  поведение как сейчас (JWT)
+else:                      user, token = DOT OAuth2Authentication().authenticate(request)
+                           # DOT сам проверяет срок, отзыв, hash, аудиторию (resource), is_usable
+                           проверки moses: user.is_active, привязка к Site, при
+                           REQUIRE_PHONE_NUMBER_CONFIRMATION_FOR_LOGIN телефон подтверждён
+                           default-deny (раздел 9) -> лимит (раздел 12)
+                           return user, token        # request.auth = AccessToken
+```
+
+- Для JWT `request.auth` остаётся `None`, как сейчас (поведение не меняется).
+- `request.auth` для OAuth = экземпляр `AccessToken` (`.scope`, `.application`, `.user`).
+  Хелпер для проекта: `moses.oauth.is_oauth_request(request) -> bool` (раздел 15).
+- Ошибки 401: `WWW-Authenticate: Bearer realm="api", error="invalid_token", resource_metadata="<url>"`.
+  `authenticate_header()` при включённом OAuth всегда добавляет `resource_metadata`
+  (URL маршрута `oauth-resource-metadata`; можно задать `OAUTH_RESOURCE_METADATA_URL`).
+  Это требование MCP: клиент по этому заголовку находит сервер авторизации.
+- `JWTTokenUserAuthentication` (без БД) OAuth не поддерживает: нужна запись токена в БД.
+  OAuth-токен у такого класса даёт 401.
+- Заголовок `OTP` и декоратор `otp_required` для OAuth-токенов не применимы; такие
+  эндпоинты в scopes не входят.
+- Проверка пароля: JWT живёт на `CHECK_REVOKE_TOKEN`; для OAuth отзыв по смене пароля
+  делается явно (раздел 13), а не проверкой на каждый запрос.
+
+## 11. Страница входа и согласия
+
+### 11.1 Вход (`/oauth/login/`)
+
+Способы (порядок из `OAUTH_LOGIN_PROVIDERS`):
+- **Телефон + пароль** (`LOGIN_METHODS` содержит `WITH_PASSWORD`): `authenticate()` через
+  `MFAModelBackend` с `domain=OAUTH_SITE_DOMAIN` (по умолчанию `MOSES["DOMAIN"]`).
+  **TOTP** (`otp`) обязателен для суперюзеров и пользователей с MFA-ключом
+  (`check_mfa_otp`; в DEBUG работает `000000`, как везде).
+- **Телефон + SMS-код** (`WITHOUT_PASSWORD`): `otp_login.request_login_code` /
+  `verify_login_code`, те же лимиты на IP и на номер, TTL и правило «первое доказательство
+  номера» (вопрос 2: owner назвал «логин/пароль/OTP», но в cashflow большинство
+  пользователей входят по коду и пароля не имеют, без этого способа они не смогут
+  подключиться).
+- **MBank ID** (провайдер из `mbankid`, по итогам spike).
+- Реализация формы: переиспользуем логику `OTPAdminAuthenticationForm` (сервисный слой
+  `otp_login`, `MFAModelBackend`), но без требования `is_staff`.
+- Антибрутфорс: `OAUTH_LOGIN_IP_LIMIT` (общий кэш), ошибки не раскрывают, существует ли номер.
+- Новые аккаунты не создаются (`OAUTH_ALLOW_REGISTRATION=False`), пока владелец не решит
+  иначе (вопрос 1): человеку сообщается «Аккаунт не найден. Зарегистрируйтесь в приложении».
+- Сессия: стандартный `django.contrib.auth.login`. Если сессия создана этой страницей
+  (флаг `request.session["moses_oauth_login"]`), то после «Разрешить»/«Отмена» она
+  завершается (`logout`), чтобы вход не оставался в чужом браузере; админская сессия
+  пользователя (флага нет) не трогается. Время жизни такой сессии 1 час.
+- Защита: CSRF включён; `X-Frame-Options: DENY` и `frame-ancestors 'none'` на страницах входа
+  и согласия (clickjacking кнопки «Разрешить»); `Referrer-Policy: no-referrer`.
+- `next` не открытый редирект: только на `/oauth/authorize/` с исходной query.
+
+### 11.2 Согласие (`/oauth/authorize/`)
+
+Экран выводит: название клиента (HTML-экранировано), домен redirect URI, красную пометку
+«непроверенное приложение», список scopes с описаниями, кнопки. Для loopback
+(`http://localhost:порт`) вместо домена показывается «localhost (приложение на вашем
+компьютере)».
+
+Тексты (ключи `OAUTH_TEXTS[lang]`; плейсхолдеры `{name}`, `{domain}`, `{project}`):
+
+| Ключ | ru (дословно от владельца) | en | kg (черновик, нужна вычитка) |
+|---|---|---|---|
+| `consent_title` | Приложение «{name}» просит доступ к вашему аккаунту Cashflow | The app "{name}" is asking for access to your {project} account | «{name}» колдонмосу сиздин Cashflow аккаунтуңузга кирүүнү суранууда |
+| `unverified_warning` | Непроверенное приложение. Адрес возврата: {domain}. Разрешайте только если вы сами его подключали. | Unverified app. Return address: {domain}. Allow only if you connected it yourself. | Текшерилбеген колдонмо. Кайтаруу дареги: {domain}. Аны өзүңүз кошсоңуз гана уруксат бериңиз. |
+| `allow` | Разрешить | Allow | Уруксат берүү |
+| `deny` | Отмена | Cancel | Жокко чыгаруу |
+| `rate_limited` | Слишком много запросов. Подождите минуту и попробуйте снова. | Too many requests. Wait a minute and try again. | Өтө көп суроо. Бир мүнөт күтүп, кайра аракет кылыңыз. |
+
+Описания scope хранятся в `OAUTH_SCOPES` проекта, один короткий вариант на язык, например
+`games:read` -> «Смотреть игры», `games:signup` -> «Записываться на игры», `games:create` ->
+«Создавать игры». moses не содержит описаний cashflow. Остальные тексты интерфейса входа
+(поля формы, ошибки) тоже в `OAUTH_TEXTS`; английские дефолты зашиты, каталогов `.po/.mo`
+moses не поставляет (то же решение, что в спецификации шаблонов сообщений 2026-07-18).
+
+Язык страницы: `?lang=`/`ui_locales`, затем `preferred_language` вошедшего пользователя,
+затем `Accept-Language`, затем `DEFAULT_LANGUAGE`. Страница одного клиента с 25 scopes
+показывается списком; выборочное снятие галочек в v1 нет (вопрос 5).
+
+## 12. Лимит запросов
+
+- 20 запросов в минуту на токен, настройка `OAUTH_RATE_LIMIT=(20, 60)`.
+- Считаем в аутентификаторе (то есть работает на всех view без настройки троттлов в DRF),
+  фиксированным окном через `otp_login.count_hit`, ключ `moses:oauth_rl:<id токена>`;
+  кэш общий (Redis, у cashflow уже так; `LocMemCache` недопустим при нескольких воркерах,
+  как и для OTP-лимитов).
+- Превышение: 429 `Throttled`, `Retry-After`, код `oauth_rate_limited`, текст
+  `OAUTH_TEXTS[lang].rate_limited` (язык по `preferred_language` пользователя).
+- JWT приложения лимитом не затрагивается.
+- Оговорка: окно фиксированное, на границе возможно до 40 запросов за короткое время;
+  обход через частый refresh возможен (риск 6, вопрос 3).
+
+## 13. Отзыв токенов
+
+| Событие | Что происходит |
+|---|---|
+| Пользователь нажал «Отключить» (`DELETE connections/{id}/`) | отзыв всех токенов и grants этого приложения |
+| Смена пароля, сброс пароля, затирание пароля при первом доказательстве номера, админская смена | отзыв **всех** OAuth-токенов пользователя |
+| Анонимизация / удаление аккаунта | отзыв всех токенов (приёмник сигнала `user_anonymized`, в той же транзакции; `anonymize_user` дополнительно вызывает отзыв явно) |
+| `is_active=False` | аутентификатор отказывает; токены также отзываются |
+| Клиент вызвал `/oauth/revoke_token/` | стандартно DOT (access отзывает и refresh) |
+| Повторное использование уже ротированного refresh | `REFRESH_TOKEN_REUSE_PROTECTION`: отзыв всей «семьи» токенов |
+
+Определение смены пароля без лишних запросов: сигнал `post_init` запоминает
+`instance._moses_loaded_password`; в `post_save` при отличии (и не `created`) вызывается
+`revoke_all_oauth_tokens(user)` через `transaction.on_commit`. Побочный эффект: автообновление
+хэша пароля Django (смена hasher) тоже отзовёт токены, это допустимо и редко. Обход:
+`QuerySet.update(password=...)` не вызывает сигнал, документируется. Отзыв мгновенный: токены
+в БД, проверка при каждом запросе.
+
+## 14. Версионирование и упаковка
+
+- `pyproject.toml`: `[project.optional-dependencies] oauth = ["django-oauth-toolkit (>=3.4.2,<4.0)"]`.
+  Потребитель ставит `django-moses[oauth]`. Версия moses 0.20.0, запись в Changelog и README
+  (раздел «OAuth server»).
+- `django-moses-mbankid`: поднять допустимую версию moses до `<0.21`, выпустить тег с
+  провайдером (если spike успешен).
+- `test_project`: `oauth2_provider` в `INSTALLED_APPS` (dev-зависимость), `OAUTH_ENABLED`
+  включается через `override_settings(MOSES=...)` (настройки перечитываются по
+  `setting_changed`), по умолчанию выключен, чтобы 100% старых тестов не менялись.
+
+## 15. Что нужно от cashway_backend
+
+1. Зависимость `django-moses[oauth]` (>=0.20.0), `INSTALLED_APPS`: `moses` раньше `oauth2_provider`;
+   `python manage.py migrate` (миграции DOT), проверить на копии staging.
+2. `settings.py`: ключи `OAUTH_*` в `MOSES` (реестр 25 scopes с ru/en/kg-описаниями,
+   `OAUTH_ISSUER=https://api.cashflow.kg`, `OAUTH_ALLOWED_RESOURCES`, `OAUTH_LOGIN_PROVIDERS`,
+   тексты), `OAUTH2_PROVIDER = moses_oauth_provider_settings()`.
+3. `urls.py`: `path('oauth/', ...)` и well-known в корне домена.
+4. Расстановка `RequiresScope` + `required_scopes` на тех view, что входят в scopes (список
+   в разделе 2). Всё остальное закрыто default-deny, трогать не нужно.
+5. **Телефоны.** Признак «запрос по OAuth-токену»: `moses.oauth.is_oauth_request(request)`
+   (`isinstance(request.auth, AccessToken)`). Сериализаторы, которые отдают чужие телефоны
+   (`guest_phone`, телефон участника, `by_phone`, community match/search и т.п.), должны при
+   `is_oauth_request(request) and not request.user.is_superuser` не отдавать номер (`null`);
+   суперюзеры видят. Метод аудита: grep по всем полям с `phone` в serializers и тест
+   «OAuth-токен игрока/ведущего не видит ни одного чужого телефона» по всем эндпоинтам scopes.
+6. Celery beat: ежедневно `cleartokens`, `cleardcrapplications`.
+7. Nginx/Cloudflare: пропустить `/.well-known/oauth-*` и `/oauth/*` без кэша и без
+   bot-challenge (POST DCR и token приходят с серверов ИИ-провайдеров); CORS для
+   `/.well-known/*`, `/oauth/token/`, `/oauth/register/` (браузерные MCP-клиенты вроде
+   Inspector); проверить `XFrameOptionsMiddleware` и что `SECURE_PROXY_SSL_HEADER`/
+   `USE_X_FORWARDED_HOST` настроены (иначе URL аудитории не совпадёт с `resource`).
+8. MCP-слой (`project/mcp/`): view с `authentication_classes=[JWTAuthentication]`,
+   `required_scopes=[]` + `require_scopes(request, [...])` внутри инструмента; на 401 отдаёт
+   заголовок из раздела 10 (даёт сам аутентификатор). Решить, как инструменты ходят в
+   данные: через сервисы (рекомендуется) или внутренними вызовами DRF-view (вопрос 4).
+9. Flutter: экран «Подключённые приложения» на эндпоинтах раздела 7.3 (отдельная задача).
+10. Принудительный апдейт не нужен: старые клиенты приложения эндпоинтов не затронуты,
+    поведение JWT не меняется.
+11. Расширение `sync_staging_from_prod.sh`: таблицы `oauth2_provider_*` на staging не
+    тащить с прода (чужие токены на staging не нужны), либо очищать после синхронизации.
+
+## 16. План тестов
+
+Все тесты в moses (pytest, Postgres в Docker, как сейчас); DOT-сторона мокается только там,
+где сеть (CIMD, `jwks_uri`).
+
+- **Конфиг:** `OAUTH_ENABLED=False` -> URL-ы oauth не отвечают, аутентификатор работает как
+  раньше (регрессия 100% текущих тестов); невалидные ключи -> `ImproperlyConfigured`;
+  проверки `moses.E02x/E03x` на небезопасные значения и несуществующие scopes.
+- **Поток:** DCR -> authorize (не вошёл -> редирект на логин -> вошёл -> согласие -> Разрешить)
+  -> token -> запрос с Bearer -> refresh (ротация, повтор старого refresh отзывает семью)
+  -> revoke. Отказ «Отмена» -> `access_denied`.
+- **PKCE:** без `code_challenge` и с `plain` -> ошибка; неверный verifier -> `invalid_grant`.
+- **resource (RFC 8707):** нет/чужой `resource` -> `invalid_target`; токен для `/mcp/` не
+  проходит на URL вне аудитории (по итогам spike).
+- **DCR:** лимит по IP (11-я регистрация 429); запрещённые grant/auth_method/`jwks_uri`;
+  `redirect_uris` (http не-loopback отклонён, loopback принят, лишняя схема отклонена);
+  имя (управляющие/bidi символы, зарезервированное); `can_introspect=False`.
+- **Scopes:** все токены без scope-у на view -> 403 (default-deny) на **каждом** URL проекта
+  (тест обходит `urlpatterns` тестового проекта); AND-семантика; `required_scopes=[]`;
+  неизвестный scope при авторизации; JWT проходит всегда; заголовок
+  `insufficient_scope`.
+- **Аутентификатор:** JWT и OAuth в одном заголовке, оба работают; истёкший, отозванный,
+  неизвестный OAuth-токен -> 401 с `resource_metadata`; неактивный пользователь; токен
+  DOT никогда не содержит точек (генерация 10 000 токенов).
+- **Лимит:** 21-й запрос за минуту -> 429 `Retry-After`; JWT не затронут; ключ по токену;
+  сообщение на языке пользователя.
+- **Отзыв:** смена пароля (set_password, reset_password_confirm, первое доказательство
+  номера), анонимизация, деактивация -> следующий запрос 401 мгновенно; отзыв приложения
+  из `connections` не трогает другие приложения и других пользователей; hash-update
+  пароля тоже отзывает (документированный эффект).
+- **Connections API:** список, формат, язык описаний, чужие подключения не видны, DELETE
+  204/404, OAuth-токеном недоступно.
+- **Страница:** логин паролем (+TOTP суперюзера, без TOTP отказ), логин SMS-кодом (лимиты),
+  антибрутфорс по IP, `next` не открытый редирект, экранирование имени клиента
+  (`<script>`), заголовки `X-Frame-Options`/CSP, сессия завершается после решения, админская
+  сессия не завершается, тексты на ru/en/kg, пометка «непроверенное» и домен присутствуют.
+- **Провайдер внешнего входа:** фейковый `WebLoginProvider` (контракт); реальный MBank ID
+  тестируется в `django-moses-mbankid` с моками банка.
+- **Метаданные:** оба `.well-known` отдают ожидаемые поля, `introspection_endpoint` отсутствует,
+  `code_challenge_methods_supported == ["S256"]`, `iss` в ответе авторизации.
+- **Ручной сценарий на staging** (после реализации): MCP Inspector и реальный клиент
+  (Claude/ChatGPT) от регистрации до вызова инструмента.
+
+## 17. Порядок реализации (шаги плана)
+
+0. **Spike MBank ID** (раздел 5), параллельно **spike DOT 3.4.2** на исходниках: имена
+   URL-листов, подкласс DCR-view, метаданные без introspection, audience без `resource`,
+   аргументы `cleardcrapplications`; результаты в разделы 3 и 5.1, владельцу сообщение.
+1. Каркас: `moses/oauth/`, опциональная зависимость, флаг и валидация настроек,
+   `provider_settings()`, `MosesScopes`, системные проверки, тестовый проект.
+2. URL-ы протокола + well-known + метаданные (без логина, с тестовой сессией).
+3. Логин-страница: пароль + TOTP, SMS-код; интерфейс `WebLoginProvider`; антибрутфорс;
+   session-политика; заголовки безопасности.
+4. Экран согласия: шаблон, тексты ru/en/kg, пометка, домен, scopes; подкласс
+   `AuthorizationView`.
+5. DCR-сужение и лимит.
+6. Аутентификатор (два типа токенов), `RequiresScope`, default-deny, `require_scopes`,
+   заголовки 401/403, лимит 20/мин.
+7. Отзыв: сигналы пароля/анонимизации, `connections` API.
+8. MBank ID провайдер в `django-moses-mbankid` (если spike положительный).
+9. README, Changelog, версия 0.20.0, тег.
+10. Интеграция в cashway_backend (раздел 15) на staging, ручной сценарий с реальными
+    MCP-клиентами; затем прод по обычному процессу (`dev -> main`, merge владельца).
+
+Каждый шаг: тесты раньше кода (TDD), перед завершением шага прогон всего набора.
+
+## 18. Риски
+
+1. **Открытая DCR.** Любой может зарегистрировать клиента с любым названием (фишинг «Cashflow
+   Official»). Смягчение: «непроверенное», домен, всегда спрашиваем согласие, имя
+   экранируется и ограничивается, список зарезервированных имён, лимит по IP, логотип не
+   показываем. Остаточный риск остаётся: пользователь может нажать «Разрешить» и сам.
+2. **Широкие права при согласии «всё или ничего»**: клиент может запросить все 25 scopes,
+   включая `games:delete`, `ads:write`. Смягчение: ограничение по scope и лимит; полноценное
+   смягчение это выборочные галочки (вопрос 5) или разбиение запросов на уровни.
+3. **Default-deny опирается на `view.get_permissions()` во время аутентификации**;
+   `UserViewSet` меняет `permission_classes` по action. Проверяется тестами обхода URL-ов;
+   action к моменту `initial()` уже определён.
+4. **Без swap моделей DOT** позже нельзя дёшево добавить поля (например, «проверенное
+   приложение»). Смягчение: решение владельца пока «все непроверенные».
+5. **Зависимость от молодой части DOT** (3.4.0 вышла в июле 2026; в `master` после 3.4.2
+   уже идут ломающие изменения: introspection, DCR-поля). Закрепляем `<4.0`, версия в
+   lock, обновления вручную.
+6. **Лимит «на токен» обходится частым refresh**, а refresh не лимитирован. Рекомендация
+   ключ `(пользователь, приложение)` (вопрос 3); по решению владельца пока на токен.
+7. **Несовпадение audience**: если MCP-слой вызывает DRF-view внутри процесса, а токен
+   привязан к `/mcp/`, URL view не совпадёт. Закрывается выбором способа доступа к данным
+   (вопрос 4) и spike-ом.
+8. **Сессии на api-домене**: используются ради логина; сессия завершается после согласия;
+   но cookie общая с админкой. Смягчение: флаг «создана OAuth-страницей».
+9. **MBank ID вне приложения может не заработать** (раздел 5); логин через пароль/SMS
+   останется.
+10. **Cloudflare/WAF** может блокировать POST регистрации и token-запросы серверов ИИ.
+    Проверяется на staging с реальным клиентом.
+11. **Регистрация через SMS-логин на OAuth-странице** создаёт аккаунты как побочный эффект,
+    отключено флагом (вопрос 1).
+12. **Дрейф миграции moses `0009`** у потребителя не связан с этой работой, но легко
+    перепутать при ревью.
+13. **Хэширование токенов включается один раз**: после первой выдачи токенов менять нельзя без
+    инвалидации; решение принимается до выкатки.
+14. **Хэш-апгрейд пароля отзывает токены** (раздел 13): редкий побочный эффект.
+
+## 19. Открытые вопросы к владельцу
+
+1. Если человека с таким номером нет, создавать ли аккаунт на OAuth-странице (SMS-код и
+   MBank ID это умеют в приложении)? Рекомендую **нет**, только существующие аккаунты.
+2. Включать ли на веб-странице **вход по SMS-коду**, а не только «логин/пароль/OTP»? Большинство
+   пользователей cashflow входят по коду и пароля не имеют. Рекомендую да.
+3. Лимит 20/мин ключевать по **токену** (как решено) или по паре (пользователь, приложение),
+   чтобы его нельзя было обойти частым refresh? Рекомендую пару.
+4. Как MCP-слой берёт данные: через сервисы или вызывая существующие DRF-view? От этого
+   зависит, к какому URL привязывается токен (`resource`): только `https://api.cashflow.kg/mcp`
+   или весь API.
+5. Экран согласия: оставить «всё или ничего» или дать снять отдельные права (особенно write:
+   `games:delete`, `ads:write`)? В v1 спроектировано без галочек.
+6. Если клиент не указал scope: отказывать (`invalid_scope`) или выдавать набор по
+   умолчанию (например, все `*:read`)? Рекомендую отказ плюс подсказка в `WWW-Authenticate`.
+7. Код кыргызского в cashflow `kg`, а вы писали `ky`: оставляем `kg` (как в `LANGUAGE_CHOICES`)?
+   Кыргызские тексты в этой спецификации это черновик, нужна вычитка носителем.
+8. CIMD (клиент задаётся URL-ом документа метаданных, новый путь в MCP-спецификации):
+   включать ли позже? В v1 выключен, заложен настройкой.
+9. Нужно ли «последнее использование» подключения на экране Flutter (потребует записи в БД на
+   запрос или раз в N минут)? Сейчас показываем «последний выпуск токена».
+10. Показывать ли логотип клиента на экране согласия (внешняя картинка)? Сейчас нет.
+11. Какие кастомные схемы redirect URI разрешить (`cursor://`, `vscode://` и т.п.)? Сейчас
+    только https и http для localhost.
