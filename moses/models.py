@@ -167,3 +167,16 @@ class CustomUser(AbstractBaseUser, PermissionsMixin):
 
     def __str__(self):
         return f'{self.first_name} {self.last_name}'
+
+
+class OAuthConnection(models.Model):
+    """When a user's OAuth connection (user + DOT application) was last used, for "connected apps".
+
+    application_id is a plain integer, not a ForeignKey: moses migrates without django-oauth-toolkit.
+    """
+    user = models.ForeignKey(CustomUser, on_delete=models.CASCADE, related_name='+')
+    application_id = models.BigIntegerField()
+    last_used_at = models.DateTimeField()
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['user', 'application_id'], name='one_oauth_connection')]

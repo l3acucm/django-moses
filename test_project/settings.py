@@ -34,6 +34,8 @@ INSTALLED_APPS = [
 
     "rest_framework",
     "moses",
+    # After moses, so moses/templates/oauth2_provider/authorize.html wins.
+    "oauth2_provider",
     # After moses, so moses/templates/admin/login.html wins.
     "django.contrib.admin",
 ]
@@ -76,6 +78,16 @@ MOSES = {
     "LANGUAGE_CHOICES": (
         ('en', "English"),
     ),
+    # OAuth server: off here, the tests switch it on with override_settings.
+    "OAUTH_ENABLED": False,
+    "OAUTH_PROJECT_NAME": "Cashflow",
+    "OAUTH_SITE_DOMAIN": "abc.xyz",
+    "OAUTH_SCOPES": {
+        "games:read": {"ru": "Смотреть игры", "en": "View games", "kg": "Оюндарды көрүү"},
+        "games:signup": {"ru": "Записываться на игры", "en": "Sign up for games"},
+        "games:delete": {"en": "Delete games"},
+    },
+    "OAUTH_ALLOWED_RESOURCES": ["http://testserver/"],
 }
 
 DJOSER = {
@@ -104,3 +116,7 @@ REST_FRAMEWORK = {
 if MACOS:
     GDAL_LIBRARY_PATH = '/opt/homebrew/opt/gdal/lib/libgdal.dylib'
     GEOS_LIBRARY_PATH = '/opt/homebrew/opt/geos/lib/libgeos_c.dylib'
+
+from moses.oauth.conf import provider_settings  # noqa: E402
+
+OAUTH2_PROVIDER = provider_settings(MOSES)

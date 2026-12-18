@@ -382,6 +382,31 @@ argon2 = ["argon2-cffi (>=19.1.0)"]
 bcrypt = ["bcrypt"]
 
 [[package]]
+name = "django-oauth-toolkit"
+version = "3.4.2"
+description = "OAuth 2.0 authorization server for Django"
+optional = true
+python-versions = ">=3.10"
+groups = ["main"]
+markers = "extra == \"oauth\""
+files = [
+    {file = "django_oauth_toolkit-3.4.2-py3-none-any.whl", hash = "sha256:d0106f46e3c49b25a06048483eb1690665b1b728f0909181693af3fbfdb6e83f"},
+    {file = "django_oauth_toolkit-3.4.2.tar.gz", hash = "sha256:045682946a954d95ac16f6bf9db8830cb4310d0dc70b808493aa7c9e2f496a37"},
+]
+
+[package.dependencies]
+django = ">=4.2"
+jwcrypto = ">=1.5.0"
+oauthlib = ">=3.3.0"
+requests = ">=2.13.0"
+urllib3 = ">=1.26"
+
+[package.extras]
+dev = ["coverage", "django-ninja", "djangorestframework", "myst-parser", "pytest", "pytest-cov", "pytest-django", "pytest-mock", "pytest-xdist", "ruff", "sphinx (==7.2.6)", "sphinx-rtd-theme (==2.0.0)"]
+docs = ["myst-parser", "sphinx (==7.2.6)", "sphinx-rtd-theme (==2.0.0)"]
+test = ["coverage", "django-ninja", "djangorestframework", "pytest", "pytest-cov", "pytest-django", "pytest-mock", "pytest-xdist"]
+
+[[package]]
 name = "djangorestframework"
 version = "3.15.2"
 description = "Web APIs for Django, made easy."
@@ -550,6 +575,23 @@ files = [
     {file = "iniconfig-2.0.0-py3-none-any.whl", hash = "sha256:b6a85871a79d2e3b22d2d1b94ac2824226a63c6b741c88f7ae975f18b6778374"},
     {file = "iniconfig-2.0.0.tar.gz", hash = "sha256:2d91e135bf72d31a410b17c16da610a82cb55f6b0477d1a902134b24a455b8b3"},
 ]
+
+[[package]]
+name = "jwcrypto"
+version = "1.6.4"
+description = "Implementation of JOSE Web standards"
+optional = true
+python-versions = ">=3.9"
+groups = ["main"]
+markers = "extra == \"oauth\""
+files = [
+    {file = "jwcrypto-1.6.4-py3-none-any.whl", hash = "sha256:b5d6b9cd00b8642550d3e456120496ec39a9f687e4573be3b97f35683887f07d"},
+    {file = "jwcrypto-1.6.4.tar.gz", hash = "sha256:dfa8f1dba22455603b9edda1ef3c07e0a2ac7e2059b4b8ca05b1830a29b7eb9e"},
+]
+
+[package.dependencies]
+cryptography = ">=39.0.0"
+typing_extensions = ">=4.5.0"
 
 [[package]]
 name = "oauthlib"
@@ -947,11 +989,12 @@ version = "4.12.2"
 description = "Backported and Experimental Type Hints for Python 3.8+"
 optional = false
 python-versions = ">=3.8"
-groups = ["dev"]
+groups = ["main", "dev"]
 files = [
     {file = "typing_extensions-4.12.2-py3-none-any.whl", hash = "sha256:04e5ca0351e0f3f85c6853954072df659d0d13fac324d0072316b67d7794700d"},
     {file = "typing_extensions-4.12.2.tar.gz", hash = "sha256:1a7ead55c7e559dd4dee8856e3a88b41225abfe1ce8df57b7c13915fe121ffb8"},
 ]
+markers = {main = "extra == \"oauth\""}
 
 [[package]]
 name = "tzdata"
@@ -984,7 +1027,10 @@ h2 = ["h2 (>=4,<5)"]
 socks = ["pysocks (>=1.5.6,!=1.5.7,<2.0)"]
 zstd = ["zstandard (>=0.18.0)"]
 
+[extras]
+oauth = ["django-oauth-toolkit"]
+
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.13,<4.0"
-content-hash = "efae5f6969f676614ff2656487a7b3466dce412293fbbcd78ed1b8f8d1f0bcef"
+content-hash = "fb4550d5e692a63c2ac5257c2038f749ec2ce5df122cbc8c689efe9da8ab73e2"

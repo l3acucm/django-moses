@@ -1,0 +1,29 @@
+{% extends "moses/oauth/base.html" %}
+{% block content %}
+<h1>{{ title }}</h1>
+{% if error %}<p class="error">{{ error }}</p>{% endif %}
+{% if notice %}<p class="notice">{{ notice }}</p>{% endif %}
+{% if with_password or with_code %}
+<form method="post" autocomplete="off">{% csrf_token %}
+    <input type="hidden" name="next" value="{{ next }}">
+    <label for="phone">{{ labels.phone }}</label>
+    <input type="tel" id="phone" name="phone" required>
+    {% if with_password %}
+    <label for="password">{{ labels.password }}</label>
+    <input type="password" id="password" name="password" autocomplete="current-password">
+    {% endif %}
+    {% if with_code %}
+    <label for="code">{{ labels.code }}</label>
+    <input type="text" id="code" name="code" inputmode="numeric" autocomplete="one-time-code">
+    {% endif %}
+    <label for="otp">{{ labels.totp }}</label>
+    <input type="text" id="otp" name="otp" inputmode="numeric">
+    <button type="submit" class="primary">{{ labels.login }}</button>
+    {% if with_code %}<button type="submit" name="send_code" value="1" formnovalidate>{{ labels.send_code }}</button>{% endif %}
+</form>
+{% endif %}
+{% for key, label in providers %}
+<p><a href="{% url 'oauth2_provider:login-provider' key %}">{{ label }}</a></p>
+{% endfor %}
+<p class="hint">{{ labels.no_account }}</p>
+{% endblock %}
