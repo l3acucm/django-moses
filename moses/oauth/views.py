@@ -21,7 +21,7 @@ def secure(response):
     """Headers for pages with a button that must not be clickjacked or leak through Referer."""
     response['X-Frame-Options'] = 'DENY'
     response['Content-Security-Policy'] = "frame-ancestors 'none'"
-    response['Referrer-Policy'] = 'no-referrer'
+    response['Referrer-Policy'] = 'same-origin'  # not no-referrer: that makes browsers send `Origin: null` and CSRF refuses the form
     response['Cache-Control'] = 'no-store'
     return response
 

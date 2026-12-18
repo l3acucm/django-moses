@@ -501,6 +501,11 @@ native proofreader) are overridable per key with `OAUTH_TEXTS = {'ru': {'allow':
 
 ## Changelog
 
+### 0.20.1
+
+- OAuth login and consent pages: `Referrer-Policy: same-origin` instead of `no-referrer`. With `no-referrer` Chrome sent
+  `Origin: null` with the form and Django's CSRF check refused it (403) — signing in on the consent page was impossible.
+
 ### 0.20.0
 
 **OAuth server** (optional, off by default; see "OAuth server"). One small moses migration (`0009_oauthconnection`, a

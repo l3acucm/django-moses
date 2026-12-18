@@ -59,7 +59,7 @@ class ConsentPageTestCase(Page):
         for response in (self.consent(), self.client.get('/oauth/login/')):
             self.assertEqual(response['X-Frame-Options'], 'DENY')
             self.assertEqual(response['Content-Security-Policy'], "frame-ancestors 'none'")
-            self.assertEqual(response['Referrer-Policy'], 'no-referrer')
+            self.assertEqual(response['Referrer-Policy'], 'same-origin')  # no-referrer would send Origin: null
 
     def test_all_or_nothing_by_default(self):
         html = self.consent().content.decode()
